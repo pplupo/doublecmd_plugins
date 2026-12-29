@@ -1,6 +1,7 @@
 #ifndef MARKDOWN_ENGINE_H
 #define MARKDOWN_ENGINE_H
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -106,6 +107,30 @@ void setChartRendererMode(const std::string &mode);
  * theme_file_path setting so the ini reflects what's actually in use.
  */
 std::string getLastAutoResolvedCssPath();
+
+/**
+ * Body padding (in logical pixels) parsed from the `body { padding: ... }`
+ * rule of the stylesheet most recently resolved by renderFileToHtml() /
+ * renderTextToHtml() (defaults to 16.0 if the active CSS doesn't specify one).
+ * WebKitGTK honors `body { padding: ... }` natively, whereas Qt's
+ * QTextDocument ignores CSS padding on `<body>` and instead uses
+ * QTextDocument::setDocumentMargin() (default 4px). Exposing the resolved
+ * CSS value lets the Qt6 frontend mirror the active stylesheet's padding.
+ */
+double getLastBodyPaddingPx();
+
+/**
+ * Background and foreground color strings (e.g. "#0d1117", "#c9d1d9") parsed
+ * from `body` / `body.theme-dark` / `body.theme-light` in the stylesheet most
+ * recently resolved by renderFileToHtml() / renderTextToHtml() (falling back
+ * to DEFAULT_CSS's light/dark colors when unspecified). Used by the Qt6
+ * frontend to keep QPalette::Base/Window/Text/WindowText and full-bleed print
+ * page fills in sync with custom CSS themes.
+ */
+std::string getLastBodyBgColor();
+std::string getLastBodyFgColor();
+uint32_t getLastBodyBgArgb();
+uint32_t getLastBodyFgArgb();
 
 /**
  * Parse a markdown file and render it to HTML string with inline LaTeX (MicroTeX)

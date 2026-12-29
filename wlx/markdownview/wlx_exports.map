@@ -1,0 +1,32 @@
+/* Linker version script for the WLX plugin modules.
+ *
+ * A .wlx is a Total Commander / Double Commander Lister plugin: its host
+ * only ever dlsym()s the "List*" C ABI (ListLoad, ListCloseWindow,
+ * ListGetDetectString, ListSendCommand, ListSearchText,
+ * ListSetDefaultParams). Everything else -- the vendored md4c parser,
+ * MicroTeX, tinyxml2, the statically linked C++ runtime -- is an internal
+ * implementation detail and must NOT be exported.
+ *
+ * Why this is load-bearing, not hygiene: Qt 6's libQt6Gui.so.6 itself
+ * links the system libmd4c.so.0 (Qt uses md4c for its own Markdown
+ * support), so every Qt host process already has a system md4c in the
+ * global symbol scope. This plugin vendors its OWN md4c (a build whose
+ * md4c-html companion understands wikilinks) and links it statically. With
+ * md_parse/md_html exported at default visibility, the plugin's own
+ * md_html -> md_parse call is preemptible and binds to whichever md4c the
+ * dynamic loader reaches first -- frequently the system one, whose MD_SPAN
+ * enum / detail-struct ABI differs from the vendored md4c-html the
+ * callbacks were compiled against. The mismatch dispatches an ordinary
+ * link span into render_open_wikilink_span() with a null detail pointer
+ * and segfaults (confirmed live via gdb: null deref in render_attribute,
+ * reached through the system libmd4c.so.0 parser driving the plugin's
+ * vendored md4c-html callbacks). Keeping the plugin's symbols local makes
+ * every intra-module reference bind to the vendored copy, immune to
+ * interposition.
+ */
+{
+  global:
+    List*;
+  local:
+    *;
+};

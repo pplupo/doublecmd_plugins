@@ -312,6 +312,11 @@ private:
     // image already carries an explicit size, exactly like a diagram
     // always has. No live document mutation, so nothing to corrupt.
     QString m_rawHtml; // last renderFileToHtml() output, before per-size <img> injection
+    double m_bodyPaddingPx = 0.0;
+    QColor m_bodyBgColor;
+    QColor m_bodyFgColor;
+    bool m_hasPlainImages = false;
+    QSize m_lastWidgetSize;
 
     // Splices width="W" height="H" into any <img> tag that doesn't already
     // have one (a diagram/equation image always does; a plain markdown
@@ -324,8 +329,9 @@ private:
     // captureImageNaturalSizes() to recognize afterwards.
     QString injectPlainImageSizes(const QString &html, double zoomMultiplier) {
         m_plainImageSrcs.clear();
+        m_hasPlainImages = false;
         QTextDocument *doc = document();
-        qreal margin = doc ? doc->documentMargin() : 4.0;
+        qreal margin = doc ? doc->documentMargin() : (m_bodyPaddingPx * zoomMultiplier);
         qreal pageW = (viewport()->width() - 2 * margin) / zoomMultiplier;
         qreal pageH = (viewport()->height() - 2 * margin) / zoomMultiplier;
         bool paneUsablySized = pageW >= 50 && pageH >= 50;
@@ -347,7 +353,12 @@ private:
             // Diagrams/equations already declare width/height (device-pixel
             // correct, set in markdown_engine.cpp) -- leave those alone;
             // they zoom-scale separately via scaleImages().
-            if (widthRe.match(tag).hasMatch() || !paneUsablySized) {
+            if (widthRe.match(tag).hasMatch()) {
+                out += tag;
+                continue;
+            }
+            m_hasPlainImages = true;
+            if (!paneUsablySized) {
                 out += tag;
                 continue;
             }
@@ -418,12 +429,25 @@ private:
     // deliberately excluded from it.
     void reapplyImageSizing() {
         if (m_rawHtml.isEmpty()) return;
+        m_lastWidgetSize = size();
         double multiplier = effectiveZoomMultiplier();
         int currentScrollX = horizontalScrollBar() ? horizontalScrollBar()->value() : 0;
         int currentScrollY = verticalScrollBar() ? verticalScrollBar()->value() : 0;
 
+        // Apply the active stylesheet's `body { padding: ... }` via
+        // QTextDocument::setDocumentMargin() BEFORE injectPlainImageSizes()
+        // computes the available content width/height (QTextDocument ignores
+        // CSS padding on `<body>` and defaults documentMargin to 4px).
+        if (document()) {
+            document()->setDocumentMargin(m_bodyPaddingPx * multiplier);
+            document()->setBaseUrl(QUrl::fromLocalFile(m_filePath).adjusted(QUrl::RemoveFilename));
+        }
+
         setHtml(injectPlainImageSizes(m_rawHtml, multiplier));
-        document()->setBaseUrl(QUrl::fromLocalFile(m_filePath).adjusted(QUrl::RemoveFilename));
+        if (document()) {
+            document()->setDocumentMargin(m_bodyPaddingPx * multiplier);
+            document()->setBaseUrl(QUrl::fromLocalFile(m_filePath).adjusted(QUrl::RemoveFilename));
+        }
 
         QFont f = font();
         f.setPointSizeF(m_baseFontPointSize * multiplier);
@@ -440,6 +464,7 @@ private:
 
         if (horizontalScrollBar()) horizontalScrollBar()->setValue(currentScrollX);
         if (verticalScrollBar()) verticalScrollBar()->setValue(currentScrollY);
+        m_lastWidgetSize = size();
     }
 
     // Confirmed live that QTextBrowser::zoomIn()/zoomOut() never touch
@@ -596,15 +621,19 @@ public:
         // which on the light markdown theme's white background rendered
         // as invisible text -- visible only once selected, since selection
         // painting uses a different color pair.
+        QColor parsedBg(QString::fromStdString(MarkdownEngine::getLastBodyBgColor()));
+        QColor parsedFg(QString::fromStdString(MarkdownEngine::getLastBodyFgColor()));
+        m_bodyBgColor = parsedBg.isValid() ? parsedBg : QColor::fromRgba(MarkdownEngine::getLastBodyBgArgb());
+        m_bodyFgColor = parsedFg.isValid() ? parsedFg : QColor::fromRgba(MarkdownEngine::getLastBodyFgArgb());
+
         QPalette pal = palette();
-        QColor bg = activeDarkMode ? QColor("#0d1117") : QColor("#ffffff");
-        QColor fg = activeDarkMode ? QColor("#c9d1d9") : QColor("#24292e");
-        pal.setColor(QPalette::Base, bg);
-        pal.setColor(QPalette::Window, bg);
-        pal.setColor(QPalette::Text, fg);
-        pal.setColor(QPalette::WindowText, fg);
+        pal.setColor(QPalette::Base, m_bodyBgColor);
+        pal.setColor(QPalette::Window, m_bodyBgColor);
+        pal.setColor(QPalette::Text, m_bodyFgColor);
+        pal.setColor(QPalette::WindowText, m_bodyFgColor);
         setPalette(pal);
 
+        m_bodyPaddingPx = MarkdownEngine::getLastBodyPaddingPx();
         m_rawHtml = QString::fromStdString(html);
         reapplyImageSizing(); // does its own setHtml() + scroll preservation
 
@@ -670,7 +699,7 @@ public:
         QPrintDialog dialog(&printer, this);
         if (dialog.exec() != QDialog::Accepted) return;
 
-        QColor pageColor = resolveDarkMode() ? QColor("#0d1117") : QColor("#ffffff");
+        QColor pageColor = m_bodyBgColor.isValid() ? m_bodyBgColor : palette().color(QPalette::Base);
 
         // setFullPage(true), instead of the default printer.pageRect()
         // this used to use: by default a QPrinter's
@@ -719,7 +748,7 @@ public:
             if (!table) continue;
             QTextTableFormat fmt = table->format();
             if (fmt.width().type() != QTextLength::PercentageLength) continue;
-            fmt.setWidth(QTextLength(QTextLength::FixedLength, pageSize.width()));
+            fmt.setWidth(QTextLength(QTextLength::FixedLength, pageSize.width() - 2 * doc->documentMargin()));
             table->setFormat(fmt);
         }
 
@@ -809,7 +838,14 @@ protected:
         // confirmed live as the remaining "resizes a few times on load"
         // quirk on exactly the same files that had the reflow-oscillation
         // bug fixed by setVerticalScrollBarPolicy() above.
-        if (!m_rawHtml.isEmpty() && m_rawHtml.contains(QLatin1String("<img"))) {
+        // Only re-fit when there is an actual plain markdown `<img>` AND the
+        // outer widget itself changed size. QAbstractScrollArea forwards
+        // internal `viewport()` resize events (e.g. horizontal scrollbar
+        // showing/hiding during or after setHtml()) to resizeEvent() even
+        // when `this->size()` is unchanged -- guarding on `size() !=
+        // m_lastWidgetSize` prevents scrollbar visibility changes from
+        // re-arming m_imageFitTimer in a feedback loop.
+        if (!m_rawHtml.isEmpty() && m_hasPlainImages && size() != m_lastWidgetSize) {
             m_imageFitTimer.start();
         }
     }

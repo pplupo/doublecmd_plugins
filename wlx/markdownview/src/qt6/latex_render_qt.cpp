@@ -55,11 +55,11 @@ std::string addLatexFont(const std::string &clmPath, const std::string &otfPath)
     }
 }
 
-std::vector<uint8_t> renderLatexToPng(const std::string &tex, bool darkMode,
+std::vector<uint8_t> renderLatexToPng(const std::string &tex, uint32_t fgColorArgb,
                                        const std::string &mathFontName,
                                        int &logicalWidth, int &logicalHeight)
 {
-    // QPixmap/QPainter need a live QGuiApplication; the Qt6 plugin always
+    // QImage/QPainter need a live QGuiApplication; the Qt6 plugin always
     // has one running (it's a Qt Lister plugin, hosted inside DC's Qt
     // event loop), so this is just a defensive guard, not an expected path.
     if (!qApp) return {};
@@ -68,12 +68,11 @@ std::vector<uint8_t> renderLatexToPng(const std::string &tex, bool darkMode,
     constexpr int oversample = 8;
     constexpr float baseTextSize = 20.0f;
     constexpr float renderTextSize = baseTextSize * oversample;
-    unsigned int fgColor = darkMode ? 0xfff0f6fc : 0xff000000;
 
     microtex::Render *render = nullptr;
     try {
         render = microtex::MicroTeX::parse(
-            tex, 0, renderTextSize, renderTextSize / 3.f, fgColor,
+            tex, 0, renderTextSize, renderTextSize / 3.f, fgColorArgb,
             true, {false, microtex::TexStyle::text}, mathFontName
         );
     } catch (const std::exception &) {
@@ -88,12 +87,15 @@ std::vector<uint8_t> renderLatexToPng(const std::string &tex, bool darkMode,
     int physicalWidth = std::max(1, render->getWidth() + padding * 2);
     int physicalHeight = std::max(1, render->getHeight() + render->getDepth() + padding * 2);
 
-    QPixmap pixmap(physicalWidth, physicalHeight);
-    QColor bgColor = darkMode ? QColor(QStringLiteral("#0d1117")) : QColor(QStringLiteral("#FAFAFA"));
-    pixmap.fill(bgColor);
+    // Transparent ARGB32_Premultiplied buffer (matching latex_render_cairo.cpp)
+    // instead of an opaque QPixmap filled with a hardcoded theme color -- lets
+    // inline and display equations blend cleanly over custom CSS page colors,
+    // blockquotes, and alternating shaded table rows without a cutout box.
+    QImage image(physicalWidth, physicalHeight, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
 
     {
-        QPainter painter(&pixmap);
+        QPainter painter(&image);
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setRenderHint(QPainter::TextAntialiasing);
         painter.setRenderHint(QPainter::SmoothPixmapTransform);
@@ -103,7 +105,6 @@ std::vector<uint8_t> renderLatexToPng(const std::string &tex, bool darkMode,
     }
     delete render;
 
-    QImage image = pixmap.toImage();
     logicalWidth = physicalWidth / oversample;
     logicalHeight = physicalHeight / oversample;
     QImage scaledImage = image.scaled(logicalWidth, logicalHeight, Qt::KeepAspectRatio, Qt::SmoothTransformation);

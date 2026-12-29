@@ -48,12 +48,14 @@ void initLatexFonts(std::vector<LatexFontEntry> &fonts);
 /// renderLatexToPng().
 std::string addLatexFont(const std::string &clmPath, const std::string &otfPath);
 
-/// Renders a LaTeX math expression to PNG bytes, using the named math font
-/// (empty string = whichever font initLatexFonts() was given first).
+/// Renders a LaTeX math expression to a transparent-background PNG using
+/// `fgColorArgb` (`0xAARRGGBB`, typically parsed from the active stylesheet's
+/// body text color) and the named math font (empty string = whichever font
+/// initLatexFonts() was given first).
 ///
 /// Returns empty on failure (unparseable LaTeX, unknown font name, etc.)
 /// -- the caller falls back to plain-text rendering of the source
 /// expression.
-std::vector<uint8_t> renderLatexToPng(const std::string &tex, bool darkMode,
+std::vector<uint8_t> renderLatexToPng(const std::string &tex, uint32_t fgColorArgb,
                                        const std::string &mathFontName,
                                        int &logicalWidth, int &logicalHeight);

@@ -77,7 +77,7 @@ std::string addLatexFont(const std::string &clmPath, const std::string &otfPath)
     }
 }
 
-std::vector<uint8_t> renderLatexToPng(const std::string &tex, bool darkMode,
+std::vector<uint8_t> renderLatexToPng(const std::string &tex, uint32_t fgColorArgb,
                                        const std::string &mathFontName,
                                        int &logicalWidth, int &logicalHeight)
 {
@@ -87,12 +87,11 @@ std::vector<uint8_t> renderLatexToPng(const std::string &tex, bool darkMode,
     constexpr int oversample = 8;
     constexpr float baseTextSize = 20.0f;
     constexpr float renderTextSize = baseTextSize * oversample;
-    unsigned int fgColor = darkMode ? 0xfff0f6fc : 0xff000000;
 
     microtex::Render *render = nullptr;
     try {
         render = microtex::MicroTeX::parse(
-            tex, 0, renderTextSize, renderTextSize / 3.f, fgColor,
+            tex, 0, renderTextSize, renderTextSize / 3.f, fgColorArgb,
             true, {false, microtex::TexStyle::text}, mathFontName
         );
     } catch (const std::exception &) {

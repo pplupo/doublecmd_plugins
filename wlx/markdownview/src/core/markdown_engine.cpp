@@ -117,6 +117,11 @@ std::string g_pluginConfigDir;
 // instead). Read via MarkdownEngine::getLastAutoResolvedCssPath() so
 // callers can persist the actual file in use back into their ini.
 std::string g_lastAutoResolvedCssPath;
+double g_lastBodyPaddingPx = 0.0;
+std::string g_lastBodyBgColor;
+std::string g_lastBodyFgColor;
+uint32_t g_lastBodyBgArgb = 0;
+uint32_t g_lastBodyFgArgb = 0;
 
 // Per-diagram-kind enable flags, set via MarkdownEngine::setDiagramEnabled()
 // (called once at startup from the plugin's ini-backed settings, and again
@@ -401,7 +406,7 @@ std::string renderVegaLiteImgTag(const std::string &code, bool darkMode) {
     // A table is used because QTextDocument's CSS support does not
     // include the max-width/margin:auto idiom this would otherwise use.
     std::string widthAttr = w > 0 ? " width=\"" + std::to_string(w) + "\"" : "";
-    std::string tag = "<table align=\"center\" border=\"0\" cellspacing=\"0\" cellpadding=\"0\"" + widthAttr +
+    std::string tag = "<table class=\"figure\" align=\"center\" border=\"0\" cellspacing=\"0\" cellpadding=\"0\"" + widthAttr +
                       "><tr><td style=\"line-height:1;\">"
                       "<img src=\"data:image/png;base64," + b64 + "\"";
     if (w > 0 && h > 0) tag += " width=\"" + std::to_string(w) + "\" height=\"" + std::to_string(h) + "\"";
@@ -529,12 +534,12 @@ std::string replaceDiagramBlocks(const std::string &htmlIn, bool darkMode, const
 // non-standard tag by design (HTML has no native math element), meant to be
 // post-processed by the consumer. That's us.
 
-std::string renderMathTag(const std::string &tex, bool isDisplay, bool darkMode, const std::string &mathFontClmPath) {
+std::string renderMathTag(const std::string &tex, bool isDisplay, uint32_t fgColorArgb, const std::string &mathFontClmPath) {
     int w = 0, h = 0;
     std::vector<uint8_t> png;
     if (g_latexEnabled) {
         std::string resolvedFontName = resolveMathFontCanonicalName(mathFontClmPath);
-        png = renderLatexToPng(tex, darkMode, resolvedFontName, w, h);
+        png = renderLatexToPng(tex, fgColorArgb, resolvedFontName, w, h);
     }
     if (png.empty()) {
         // Fallback: plain text, same shape as the original md4qt-based code's
@@ -605,14 +610,14 @@ bool findXEquationTag(const std::string &s, size_t from, size_t &matchStart, siz
     }
 }
 
-std::string replaceMathTags(const std::string &htmlIn, bool darkMode, const std::string &mathFontClmPath) {
+std::string replaceMathTags(const std::string &htmlIn, uint32_t fgColorArgb, const std::string &mathFontClmPath) {
     std::string out;
     size_t lastEnd = 0, searchFrom = 0;
     size_t ms, me; bool isDisplay; std::string rawTexEscaped;
     while (findXEquationTag(htmlIn, searchFrom, ms, me, isDisplay, rawTexEscaped)) {
         std::string rawTex = htmlUnescape(rawTexEscaped);
         out.append(htmlIn, lastEnd, ms - lastEnd);
-        out += renderMathTag(rawTex, isDisplay, darkMode, mathFontClmPath);
+        out += renderMathTag(rawTex, isDisplay, fgColorArgb, mathFontClmPath);
         lastEnd = me;
         searchFrom = me;
     }
@@ -695,8 +700,17 @@ body.theme-dark pre { background-color: #2d333b; color: #e6edf3; }
 pre *, code, code * {
     background-color: transparent !important;
 }
+table.blockquote, blockquote {
+    border-left: 4px solid #58a6ff;
+    padding-left: 16px;
+}
+table.blockquote td { padding: 8px; }
 body.theme-light table.blockquote { color: #808080; }
 body.theme-dark table.blockquote { color: #aaaaaa; }
+table.codeblock {
+    margin-top: 12px;
+    margin-bottom: 12px;
+}
 table {
     border-collapse: collapse;
     width: 100%;
@@ -710,16 +724,24 @@ table th, table td {
    scoped under body.theme-light/body.theme-dark for color, which raises
    its specificity above a plain "table.blockquote td" selector. Without
    this, that generic themed rule wins and re-adds borders to the
-   blockquote's accent-bar table and the code block's wrapper table (which
-   is a plain, unclassed <table> for background-color reasons, so it needs
-   excluding here too). */
-table.blockquote td, table.codeblock td {
+   blockquote's accent-bar table and the code block's wrapper table (note:
+   avoid literal angle brackets inside CSS comments because Qt's
+   QTextHtmlParser splits `<style>` on HTML-like tags even inside comments). */
+table.blockquote td, table.codeblock td, table.figure td {
     border: none !important;
 }
 body.theme-light table th, body.theme-light table td { border: 1px solid #dfe2e5; }
 body.theme-dark table th, body.theme-dark table td { border: 1px solid #30363d; }
-body.theme-light table tr:nth-child(2n) { background-color: #f6f8fa; }
-body.theme-dark table tr:nth-child(2n) { background-color: #161b22; }
+body.theme-light table.blockquote td, body.theme-dark table.blockquote td,
+body.theme-light table.codeblock td, body.theme-dark table.codeblock td,
+body.theme-light table.figure td, body.theme-dark table.figure td {
+    border-width: 0px;
+    border-style: none;
+}
+table.codeblock td { padding: 12px; }
+table.figure td { padding: 0; }
+body.theme-light table tr:nth-child(even) { background-color: #f6f8fa; }
+body.theme-dark table tr:nth-child(even) { background-color: #161b22; }
 img {
     max-width: 100%;
     box-sizing: content-box;
@@ -733,58 +755,54 @@ hr {
 }
 a { color: #58a6ff; text-decoration: none; }
 a:hover { text-decoration: underline; }
-ol.footnotes { font-size: 0.9em; }
+ol.footnotes, ol.footnotes li { font-size: 0.9em; }
 sup a { text-decoration: none; }
 )";
 
+struct ActiveCssSource {
+    std::string css;
+    bool isCustomOrOnDisk = false;
+};
+
 // CSS lookup precedence: customCssPath (the ini's theme_file_path) ->
 // <dir of DefaultIniName>/markdownview.css -> ~/.config/markdownpart.css ->
-// built-in default (written out to <dir of DefaultIniName>/markdownview.css
-// if nothing was found anywhere, so there's always a real file to edit).
-// Extracted out of postProcessHtml (which still calls this) so
-// resolveChartCssFonts() below can read the SAME active stylesheet's
-// font-family before postProcessHtml ever runs -- chart rendering
-// (replaceDiagramBlocks) happens earlier in renderMarkdown() than CSS
-// resolution/embedding did, previously.
-std::string resolveActiveCss(const std::string &customCssPath) {
-    // Whenever customCssPath itself isn't what ends up being used (empty,
-    // stale, or nothing found at all), g_lastAutoResolvedCssPath records
-    // the file that WAS used so the caller can write it back into the ini's
-    // theme_file_path -- keeping the ini honest about what's actually
-    // rendering instead of silently drifting from it.
+// built-in DEFAULT_CSS (attempted write to <dir of DefaultIniName>/markdownview.css
+// when no file exists; if writing fails, falls back cleanly to DEFAULT_CSS in memory).
+ActiveCssSource resolveActiveCssSource(const std::string &customCssPath) {
     g_lastAutoResolvedCssPath.clear();
 
-    std::string cssStr, targetCssFile;
+    const std::string dirCss = g_pluginConfigDir.empty() ? "" : (g_pluginConfigDir + "/markdownview.css");
+    const std::string userPartCss = homeDir().empty() ? "" : (homeDir() + "/.config/markdownpart.css");
+
+    // 1. Prioritize an existing, readable file on disk across the lookup chain.
     if (!customCssPath.empty() && fileExists(customCssPath)) {
-        targetCssFile = customCssPath;
+        std::string content = readFileUtf8(customCssPath);
+        if (!content.empty()) {
+            return {std::move(content), true};
+        }
     }
-    std::string dirCss;
-    if (targetCssFile.empty()) {
-        dirCss = g_pluginConfigDir + "/markdownview.css";
-        std::string userPartCss = homeDir() + "/.config/markdownpart.css";
-        if (fileExists(dirCss)) {
-            targetCssFile = dirCss;
+    if (!dirCss.empty() && dirCss != customCssPath && fileExists(dirCss)) {
+        std::string content = readFileUtf8(dirCss);
+        if (!content.empty()) {
             g_lastAutoResolvedCssPath = dirCss;
-        } else if (fileExists(userPartCss)) {
-            targetCssFile = userPartCss;
+            return {std::move(content), true};
+        }
+    }
+    if (!userPartCss.empty() && userPartCss != customCssPath && fileExists(userPartCss)) {
+        std::string content = readFileUtf8(userPartCss);
+        if (!content.empty()) {
             g_lastAutoResolvedCssPath = userPartCss;
+            return {std::move(content), true};
         }
     }
-    if (!targetCssFile.empty()) cssStr = readFileUtf8(targetCssFile);
-    if (cssStr.empty()) {
-        cssStr = DEFAULT_CSS;
-        // Nothing on disk anywhere in the lookup chain -- seed a real,
-        // user-editable file at <dir of DefaultIniName>/markdownview.css
-        // instead of only ever using this in-memory constant, so there's
-        // always something to customize from. Written once; every
-        // subsequent render finds it via the normal fileExists() check
-        // above and this branch never runs again.
-        if (!dirCss.empty()) {
-            writeFileUtf8(dirCss, DEFAULT_CSS);
-            g_lastAutoResolvedCssPath = dirCss;
-        }
+
+    // 2. No readable CSS file exists: attempt to seed DEFAULT_CSS to disk; if
+    //    that write fails, fall back directly to DEFAULT_CSS in memory without
+    //    recording an unwritten path.
+    if (!dirCss.empty() && writeFileUtf8(dirCss, DEFAULT_CSS)) {
+        g_lastAutoResolvedCssPath = dirCss;
     }
-    return cssStr;
+    return {DEFAULT_CSS, false};
 }
 
 // --- Chart title/body font: fixed to IBM Plex Sans throughout ---
@@ -812,8 +830,559 @@ ChartCssFonts resolveChartFonts() {
     return fonts;
 }
 
-std::string postProcessHtml(const std::string &rawHtml, bool darkMode, const std::string &customCssPath) {
-    std::string html = rawHtml;
+// Strips `/* ... */` comments (respecting quoted strings) before embedding a
+// stylesheet inside `<head><style>...</style></head>`. Qt's QTextHtmlParser
+// does not treat `<style>` as HTML5 rawtext -- any `<tag>` appearing inside a
+// CSS comment (such as `/* ... <table> ... */` in earlier self-seeded copies
+// of markdownview.css) is tokenized as an HTML element, closing `<style>`
+// mid-comment and making QCss::Parser discard the entire stylesheet.
+std::string stripCssComments(const std::string &css) {
+    std::string out;
+    out.reserve(css.size());
+    char quote = 0;
+    for (size_t i = 0; i < css.size(); ++i) {
+        char c = css[i];
+        if (quote) {
+            out += c;
+            if (c == '\\' && i + 1 < css.size()) {
+                out += css[++i];
+            } else if (c == quote) {
+                quote = 0;
+            }
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            quote = c;
+            out += c;
+            continue;
+        }
+        if (c == '/' && i + 1 < css.size() && css[i + 1] == '*') {
+            i += 2;
+            while (i + 1 < css.size() && !(css[i] == '*' && css[i + 1] == '/')) ++i;
+            ++i; // step onto '/'; loop's ++i advances past it
+            continue;
+        }
+        out += c;
+    }
+    return out;
+}
+
+// Trims ASCII whitespace from both ends of `s`.
+std::string trimCssToken(const std::string &s) {
+    size_t b = s.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return "";
+    size_t e = s.find_last_not_of(" \t\r\n");
+    return s.substr(b, e - b + 1);
+}
+
+// Collapses runs of ASCII whitespace into single spaces and trims ends so
+// selectors like `body.theme-dark   pre` match `body.theme-dark pre`.
+std::string normalizeSelectorWhitespace(const std::string &s) {
+    std::string out;
+    out.reserve(s.size());
+    bool inSpace = true; // skip leading whitespace
+    for (char c : s) {
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            if (!inSpace) { out += ' '; inSpace = true; }
+        } else {
+            out += c;
+            inSpace = false;
+        }
+    }
+    if (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+// Strips trailing `!important` (case-insensitive) and trims whitespace.
+std::string stripCssImportant(const std::string &val) {
+    std::string t = trimCssToken(val);
+    if (t.size() >= 10) {
+        std::string tail = t.substr(t.size() - 10);
+        for (char &c : tail) c = (char)std::tolower((unsigned char)c);
+        if (tail == "!important") {
+            return trimCssToken(t.substr(0, t.size() - 10));
+        }
+    }
+    return t;
+}
+
+// Extracts a CSS color token from either a plain color value (`#313244`,
+// `rgb(30, 30, 46)`, `steelblue`) or a border/background shorthand
+// (`4px solid #cba6f7`). Returns empty if `transparent`/`none`/no color token.
+std::string extractCssColorToken(const std::string &rawVal) {
+    std::string v = stripCssImportant(rawVal);
+    if (v.empty()) return "";
+
+    // Check for rgb(...) / rgba(...) function token anywhere in the value.
+    size_t rgbPos = v.find("rgb");
+    if (rgbPos != std::string::npos && (rgbPos == 0 || std::isspace((unsigned char)v[rgbPos - 1]))) {
+        size_t openP = v.find('(', rgbPos);
+        size_t closeP = (openP == std::string::npos) ? std::string::npos : v.find(')', openP);
+        if (closeP != std::string::npos) {
+            return v.substr(rgbPos, closeP - rgbPos + 1);
+        }
+    }
+
+    // Split whitespace-separated shorthand tokens and pick the color token.
+    size_t i = 0;
+    while (i < v.size()) {
+        while (i < v.size() && std::isspace((unsigned char)v[i])) ++i;
+        if (i >= v.size()) break;
+        size_t start = i;
+        while (i < v.size() && !std::isspace((unsigned char)v[i])) ++i;
+        std::string tok = v.substr(start, i - start);
+        std::string low = tok;
+        for (char &c : low) c = (char)std::tolower((unsigned char)c);
+
+        if (low == "none" || low == "transparent" || low == "inherit" || low == "initial" ||
+            low == "solid" || low == "dashed" || low == "dotted" || low == "double" ||
+            low == "groove" || low == "ridge" || low == "inset" || low == "outset" || low == "hidden") {
+            continue;
+        }
+        if (tok[0] == '#' && (tok.size() == 4 || tok.size() == 7 || tok.size() == 9)) {
+            return tok;
+        }
+        // Skip numeric lengths (`0`, `4px`, `0.25em`, `1pt`, etc.)
+        if (std::isdigit((unsigned char)tok[0]) || tok[0] == '.') {
+            continue;
+        }
+        if (std::isalpha((unsigned char)tok[0])) {
+            return tok;
+        }
+    }
+    return "";
+}
+
+int hexDigitVal(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+// Parses `#RGB`, `#RRGGBB`, or `rgb(r,g,b)` / `rgba(r,g,b,a)` into `0xFFRRGGBB`;
+// returns true on success so callers keep their DEFAULT_CSS-derived ARGB when
+// encountering an unrecognized named CSS color.
+bool tryParseCssColorArgb(const std::string &colorStr, uint32_t &outArgb) {
+    std::string s = trimCssToken(colorStr);
+    if (s.empty()) return false;
+    if (s[0] == '#') {
+        if (s.size() == 4) {
+            int r = hexDigitVal(s[1]), g = hexDigitVal(s[2]), b = hexDigitVal(s[3]);
+            if (r >= 0 && g >= 0 && b >= 0) {
+                uint32_t rr = (uint32_t)(r * 17), gg = (uint32_t)(g * 17), bb = (uint32_t)(b * 17);
+                outArgb = 0xff000000u | (rr << 16) | (gg << 8) | bb;
+                return true;
+            }
+        } else if (s.size() >= 7) {
+            int r1 = hexDigitVal(s[1]), r2 = hexDigitVal(s[2]);
+            int g1 = hexDigitVal(s[3]), g2 = hexDigitVal(s[4]);
+            int b1 = hexDigitVal(s[5]), b2 = hexDigitVal(s[6]);
+            if (r1 >= 0 && r2 >= 0 && g1 >= 0 && g2 >= 0 && b1 >= 0 && b2 >= 0) {
+                uint32_t rr = (uint32_t)((r1 << 4) | r2);
+                uint32_t gg = (uint32_t)((g1 << 4) | g2);
+                uint32_t bb = (uint32_t)((b1 << 4) | b2);
+                outArgb = 0xff000000u | (rr << 16) | (gg << 8) | bb;
+                return true;
+            }
+        }
+        return false;
+    }
+    if (s.compare(0, 3, "rgb") == 0) {
+        size_t openP = s.find('(');
+        size_t closeP = s.find(')');
+        if (openP != std::string::npos && closeP != std::string::npos && closeP > openP) {
+            std::string args = s.substr(openP + 1, closeP - openP - 1);
+            int comps[3] = {0, 0, 0};
+            size_t p = 0;
+            for (int k = 0; k < 3; ++k) {
+                size_t comma = args.find(',', p);
+                std::string part = trimCssToken(args.substr(p, (comma == std::string::npos ? args.size() : comma) - p));
+                char *ep = nullptr;
+                long v = std::strtol(part.c_str(), &ep, 10);
+                if (ep == part.c_str()) return false;
+                if (v < 0) v = 0;
+                if (v > 255) v = 255;
+                comps[k] = (int)v;
+                if (comma == std::string::npos && k < 2) return false;
+                p = comma + 1;
+            }
+            outArgb = 0xff000000u | ((uint32_t)comps[0] << 16) | ((uint32_t)comps[1] << 8) | (uint32_t)comps[2];
+            return true;
+        }
+    }
+    return false;
+}
+
+// Extracts the first positive pixel length token (e.g. `4px` inside
+// `4px solid #58a6ff` or `12px`) into `outPx`; returns true if parsed.
+bool tryParseFirstPxLength(const std::string &rawVal, double maxAllowed, double &outPx) {
+    std::string v = stripCssImportant(rawVal);
+    size_t i = 0;
+    while (i < v.size()) {
+        while (i < v.size() && std::isspace((unsigned char)v[i])) ++i;
+        if (i >= v.size()) break;
+        size_t start = i;
+        while (i < v.size() && !std::isspace((unsigned char)v[i])) ++i;
+        std::string tok = v.substr(start, i - start);
+        if (std::isdigit((unsigned char)tok[0]) || tok[0] == '.') {
+            char *ep = nullptr;
+            double num = std::strtod(tok.c_str(), &ep);
+            if (ep != tok.c_str() && num >= 0.0 && num <= maxAllowed) {
+                std::string unit = trimCssToken(std::string(ep));
+                for (char &c : unit) c = (char)std::tolower((unsigned char)c);
+                if (unit.empty() || unit == "px") {
+                    outPx = num;
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+// Rewrites sub-100% relative `font-size` declarations (`85%`, `0.9em`,
+// `0.85rem`) into CSS keyword sizes (`small` / `x-small`) inside the embedded
+// `<style>` block. QTextHtmlImporter drops `%` and `< 1em` font sizes back to
+// base size (ratio 1.000), whereas it maps `small` to `FontSizeAdjustment = -1`
+// (~84.6% of body text, scaling proportionally with Ctrl+wheel zoom) and
+// WebKitGTK renders `small` at ~83.3% (matching `85%`).
+std::string normalizeSubUnitFontSizesForQt(const std::string &css) {
+    std::string out;
+    out.reserve(css.size());
+    size_t i = 0;
+    while (i < css.size()) {
+        size_t braceOpen = css.find('{', i);
+        if (braceOpen == std::string::npos) {
+            out.append(css, i, std::string::npos);
+            break;
+        }
+        size_t braceClose = css.find('}', braceOpen + 1);
+        if (braceClose == std::string::npos) {
+            out.append(css, i, std::string::npos);
+            break;
+        }
+        out.append(css, i, braceOpen + 1 - i);
+        std::string decls = css.substr(braceOpen + 1, braceClose - braceOpen - 1);
+
+        size_t dPos = 0;
+        while (dPos < decls.size()) {
+            size_t semi = decls.find(';', dPos);
+            bool hasSemi = (semi != std::string::npos);
+            if (!hasSemi) semi = decls.size();
+            std::string decl = decls.substr(dPos, semi - dPos);
+            dPos = semi + 1;
+
+            size_t colon = decl.find(':');
+            bool replaced = false;
+            if (colon != std::string::npos && trimCssToken(decl.substr(0, colon)) == "font-size") {
+                std::string rawVal = decl.substr(colon + 1);
+                bool hasImportant = (rawVal.find("!important") != std::string::npos);
+                std::string cleanVal = stripCssImportant(rawVal);
+                char *endPtr = nullptr;
+                double num = std::strtod(cleanVal.c_str(), &endPtr);
+                if (endPtr != cleanVal.c_str() && num > 0.0) {
+                    std::string unit = trimCssToken(std::string(endPtr));
+                    for (char &c : unit) c = (char)std::tolower((unsigned char)c);
+                    const char *kw = nullptr;
+                    if (unit == "%" && num < 98.0) {
+                        kw = (num < 78.0) ? "x-small" : "small";
+                    } else if ((unit == "em" || unit == "rem") && num < 0.98) {
+                        kw = (num < 0.78) ? "x-small" : "small";
+                    }
+                    if (kw) {
+                        out += decl.substr(0, colon + 1) + " " + kw + (hasImportant ? " !important" : "");
+                        if (hasSemi) out += ';';
+                        replaced = true;
+                    }
+                }
+            }
+            if (!replaced) {
+                out += decl;
+                if (hasSemi) out += ';';
+            }
+        }
+        out += '}';
+        i = braceClose + 1;
+    }
+    return out;
+}
+
+struct ResolvedCssTheme {
+    std::string sanitizedCss;
+    std::string bodyBg;
+    std::string bodyFg;
+    uint32_t bodyBgArgb = 0;
+    uint32_t bodyFgArgb = 0;
+    double bodyPaddingPx = 0.0;
+    std::string preBg;
+    int codeblockPaddingPx = 0;
+    int codeblockMarginTopPx = 0;
+    int codeblockMarginBottomPx = 0;
+    std::string hrColor;
+    std::string quoteBarColor;
+    int quoteBarWidthPx = 0;
+    int quoteGapPx = 0;
+    int quoteCellPaddingPx = 0;
+    std::string evenRowBg;
+    std::string footnotesFontSize;
+};
+
+// Preprocesses raw CSS text into a `<style>`-safe stylesheet (comment-stripped,
+// `:nth-child(2n)` -> `even`, sub-100% `font-size` -> `small`) and overlays
+// every theme property it defines onto `theme`. Within a single stylesheet
+// layer, theme-scoped `body.theme-*` rules outrank unscoped base rules; across
+// layers, calling this first on `DEFAULT_CSS` and then on an active on-disk
+// CSS file guarantees `DEFAULT_CSS` is the single hardcoded source of truth
+// while an existing file always wins on every rule it defines.
+std::string applyCssLayer(ResolvedCssTheme &theme, const std::string &rawCss, bool darkMode) {
+    std::string css = stripCssComments(rawCss);
+    replaceAll(css, ":nth-child(2n+1)", ":nth-child(odd)");
+    replaceAll(css, ":nth-child(2n)", ":nth-child(even)");
+    css = normalizeSubUnitFontSizesForQt(css);
+
+    const std::string activeTheme = darkMode ? "body.theme-dark" : "body.theme-light";
+    const std::string inactiveTheme = darkMode ? "body.theme-light" : "body.theme-dark";
+
+    int bodyBgScore = 0, bodyFgScore = 0, bodyPadScore = 0;
+    int preBgScore = 0, codePadScore = 0, codeMTopScore = 0, codeMBotScore = 0;
+    int hrScore = 0, quoteColorScore = 0, quoteWidthScore = 0, quoteGapScore = 0, quotePadScore = 0;
+    int evenRowScore = 0;
+
+    size_t i = 0;
+    while (i < css.size()) {
+        size_t braceOpen = css.find('{', i);
+        if (braceOpen == std::string::npos) break;
+        size_t braceClose = css.find('}', braceOpen + 1);
+        if (braceClose == std::string::npos) break;
+
+        std::string selectorList = css.substr(i, braceOpen - i);
+        std::string decls = css.substr(braceOpen + 1, braceClose - braceOpen - 1);
+        i = braceClose + 1;
+
+        size_t sPos = 0;
+        while (sPos <= selectorList.size()) {
+            size_t comma = selectorList.find(',', sPos);
+            std::string rawSel = selectorList.substr(sPos, (comma == std::string::npos ? selectorList.size() : comma) - sPos);
+            sPos = (comma == std::string::npos) ? (selectorList.size() + 1) : (comma + 1);
+
+            std::string sel = normalizeSelectorWhitespace(rawSel);
+            if (sel.empty() || sel.find(inactiveTheme) != std::string::npos) continue;
+
+            int score = (sel.find(activeTheme) != std::string::npos) ? 2 : 1;
+            bool isBody = (sel == "body" || sel == activeTheme);
+            bool isPre = (sel == "pre" || sel == "table.codeblock" ||
+                          sel == activeTheme + " pre" || sel == activeTheme + " table.codeblock");
+            bool isCodeTable = (sel == "table.codeblock" || sel == activeTheme + " table.codeblock");
+            bool isCodeTd = (sel == "table.codeblock td" || sel == activeTheme + " table.codeblock td");
+            bool isHr = (sel == "hr" || sel == activeTheme + " hr");
+            bool isQuote = (sel == "blockquote" || sel == "table.blockquote" ||
+                            sel == activeTheme + " blockquote" || sel == activeTheme + " table.blockquote");
+            bool isQuoteTd = (sel == "table.blockquote td" || sel == activeTheme + " table.blockquote td");
+            bool isEvenRow = (sel.find(":nth-child(even)") != std::string::npos);
+            bool isFootnotesList = (sel == "ol.footnotes" || sel == ".footnotes");
+
+            if (!isBody && !isPre && !isCodeTable && !isCodeTd && !isHr &&
+                !isQuote && !isQuoteTd && !isEvenRow && !isFootnotesList) continue;
+
+            size_t dPos = 0;
+            while (dPos < decls.size()) {
+                size_t semi = decls.find(';', dPos);
+                if (semi == std::string::npos) semi = decls.size();
+                std::string decl = decls.substr(dPos, semi - dPos);
+                dPos = semi + 1;
+
+                size_t colon = decl.find(':');
+                if (colon == std::string::npos) continue;
+                std::string prop = trimCssToken(decl.substr(0, colon));
+                for (char &c : prop) c = (char)std::tolower((unsigned char)c);
+                std::string val = decl.substr(colon + 1);
+
+                if (isBody) {
+                    if ((prop == "background-color" || prop == "background") && score >= bodyBgScore) {
+                        std::string c = extractCssColorToken(val);
+                        if (!c.empty()) {
+                            theme.bodyBg = c;
+                            tryParseCssColorArgb(c, theme.bodyBgArgb);
+                            bodyBgScore = score;
+                        }
+                    } else if (prop == "color" && score >= bodyFgScore) {
+                        std::string c = extractCssColorToken(val);
+                        if (!c.empty()) {
+                            theme.bodyFg = c;
+                            tryParseCssColorArgb(c, theme.bodyFgArgb);
+                            bodyFgScore = score;
+                        }
+                    } else if (prop == "padding" && score >= bodyPadScore) {
+                        double px = 0.0;
+                        if (tryParseFirstPxLength(val, 200.0, px)) {
+                            theme.bodyPaddingPx = px;
+                            bodyPadScore = score;
+                        }
+                    }
+                }
+                if (isPre && (prop == "background-color" || prop == "background") && score >= preBgScore) {
+                    std::string c = extractCssColorToken(val);
+                    if (!c.empty()) { theme.preBg = c; preBgScore = score; }
+                }
+                if (isCodeTable) {
+                    double px = 0.0;
+                    if (prop == "margin-top" && score >= codeMTopScore && tryParseFirstPxLength(val, 200.0, px)) {
+                        theme.codeblockMarginTopPx = (int)(px + 0.5);
+                        codeMTopScore = score;
+                    } else if (prop == "margin-bottom" && score >= codeMBotScore && tryParseFirstPxLength(val, 200.0, px)) {
+                        theme.codeblockMarginBottomPx = (int)(px + 0.5);
+                        codeMBotScore = score;
+                    } else if (prop == "margin" && tryParseFirstPxLength(val, 200.0, px)) {
+                        if (score >= codeMTopScore) { theme.codeblockMarginTopPx = (int)(px + 0.5); codeMTopScore = score; }
+                        if (score >= codeMBotScore) { theme.codeblockMarginBottomPx = (int)(px + 0.5); codeMBotScore = score; }
+                    }
+                }
+                if (isCodeTd && prop == "padding" && score >= codePadScore) {
+                    double px = 0.0;
+                    if (tryParseFirstPxLength(val, 200.0, px)) {
+                        theme.codeblockPaddingPx = (int)(px + 0.5);
+                        codePadScore = score;
+                    }
+                }
+                if (isHr && (prop == "background-color" || prop == "background" ||
+                             prop == "border-color" || prop == "border-top-color" ||
+                             prop == "border-top" || prop == "border" || prop == "color") && score >= hrScore) {
+                    std::string c = extractCssColorToken(val);
+                    if (!c.empty()) { theme.hrColor = c; hrScore = score; }
+                }
+                if (isQuote) {
+                    if ((prop == "border-left-color" || prop == "border-left" || prop == "border-color") && score >= quoteColorScore) {
+                        std::string c = extractCssColorToken(val);
+                        if (!c.empty()) { theme.quoteBarColor = c; quoteColorScore = score; }
+                    }
+                    if ((prop == "border-left-width" || prop == "border-left") && score >= quoteWidthScore) {
+                        double px = 0.0;
+                        if (tryParseFirstPxLength(val, 100.0, px)) {
+                            theme.quoteBarWidthPx = (int)(px + 0.5);
+                            quoteWidthScore = score;
+                        }
+                    }
+                    if (prop == "padding-left" && score >= quoteGapScore) {
+                        double px = 0.0;
+                        if (tryParseFirstPxLength(val, 200.0, px)) {
+                            theme.quoteGapPx = (int)(px + 0.5);
+                            quoteGapScore = score;
+                        }
+                    }
+                }
+                if (isQuoteTd && prop == "padding" && score >= quotePadScore) {
+                    double px = 0.0;
+                    if (tryParseFirstPxLength(val, 200.0, px)) {
+                        theme.quoteCellPaddingPx = (int)(px + 0.5);
+                        quotePadScore = score;
+                    }
+                }
+                if (isEvenRow && (prop == "background-color" || prop == "background") && score >= evenRowScore) {
+                    std::string c = extractCssColorToken(val);
+                    if (!c.empty()) { theme.evenRowBg = c; evenRowScore = score; }
+                }
+                if (isFootnotesList && prop == "font-size") {
+                    theme.footnotesFontSize = stripCssImportant(val);
+                }
+            }
+        }
+    }
+    return css;
+}
+
+ResolvedCssTheme resolveCssTheme(const ActiveCssSource &activeSource, bool darkMode) {
+    ResolvedCssTheme theme;
+    // 1. Seed every property exclusively from DEFAULT_CSS (single source of truth).
+    std::string activeCss = applyCssLayer(theme, DEFAULT_CSS, darkMode);
+
+    // 2. If an existing CSS file was loaded from disk, overlay its rules so the
+    //    existing file always wins, while any property omitted by a partial
+    //    custom stylesheet inherits its fallback from DEFAULT_CSS above.
+    if (activeSource.isCustomOrOnDisk) {
+        theme.footnotesFontSize.clear();
+        activeCss = applyCssLayer(theme, activeSource.css, darkMode);
+    }
+
+    // Structural resets for our HTML `<table>` workarounds: prevent generic
+    // `table td` borders from bleeding onto blockquote/codeblock/figure wrapper
+    // tables, and suppress CSS `border-left`/`padding-left` on `table.blockquote`
+    // so WebKitGTK doesn't duplicate the accent bar / gap cells.
+    activeCss += "\ntable.blockquote { border-left-width: 0px; border-left-style: none; padding-left: 0; }\n"
+                 "body.theme-light table.blockquote td, body.theme-dark table.blockquote td,"
+                 " body.theme-light table.codeblock td, body.theme-dark table.codeblock td,"
+                 " body.theme-light table.figure td, body.theme-dark table.figure td {"
+                 " border-width: 0px; border-style: none; }\n"
+                 "table.codeblock td { padding: " + std::to_string(theme.codeblockPaddingPx) + "px; }\n"
+                 "table.figure td { padding: 0; }\n";
+    if (!theme.footnotesFontSize.empty()) {
+        activeCss += "ol.footnotes li { font-size: " + theme.footnotesFontSize + "; }\n";
+    }
+
+    theme.sanitizedCss = std::move(activeCss);
+    return theme;
+}
+
+// Applies HTML attributes that QTextDocument's HTML/CSS importer requires on
+// md4c's plain `<table>...</table>` output (runs BEFORE blockquote/pre are
+// converted into structural `<table class="...">` wrappers):
+//  - `<table width="100%">`: QTextHtmlImporter ignores CSS `table { width: 100%; }`
+//    and only creates a PercentageLength(100) table from the HTML attribute.
+//  - `<tr bgcolor="...">` on even rows: md4c numbers `nth-child` across
+//    `<tbody>` rows (row 1 = odd, row 2 = even, ...), which QTextDocument
+//    does not match via CSS `:nth-child(even)`.
+std::string enhanceMarkdownTablesForQt(const std::string &htmlIn, const std::string &evenRowBg) {
+    std::string out;
+    out.reserve(htmlIn.size() + 128);
+    size_t pos = 0;
+    while (pos < htmlIn.size()) {
+        size_t tableStart = htmlIn.find("<table>", pos);
+        if (tableStart == std::string::npos) {
+            out.append(htmlIn, pos, std::string::npos);
+            break;
+        }
+        out.append(htmlIn, pos, tableStart - pos);
+        size_t tableEnd = htmlIn.find("</table>", tableStart + 7);
+        if (tableEnd == std::string::npos) {
+            out.append(htmlIn, tableStart, std::string::npos);
+            break;
+        }
+
+        out += "<table width=\"100%\">";
+        std::string inner = htmlIn.substr(tableStart + 7, tableEnd - (tableStart + 7));
+        size_t tbodyStart = inner.find("<tbody>");
+        size_t tbodyEnd = (tbodyStart == std::string::npos) ? std::string::npos : inner.find("</tbody>", tbodyStart + 7);
+        if (tbodyStart == std::string::npos || tbodyEnd == std::string::npos || evenRowBg.empty()) {
+            out += inner;
+        } else {
+            out.append(inner, 0, tbodyStart + 7);
+            size_t rowSearch = tbodyStart + 7;
+            int rowIndex = 0;
+            while (rowSearch < tbodyEnd) {
+                size_t trPos = inner.find("<tr>", rowSearch);
+                if (trPos == std::string::npos || trPos >= tbodyEnd) {
+                    out.append(inner, rowSearch, tbodyEnd - rowSearch);
+                    break;
+                }
+                out.append(inner, rowSearch, trPos - rowSearch);
+                ++rowIndex;
+                if (rowIndex % 2 == 0) {
+                    out += "<tr bgcolor=\"" + evenRowBg + "\">";
+                } else {
+                    out += "<tr>";
+                }
+                rowSearch = trPos + 4;
+            }
+            out.append(inner, tbodyEnd, std::string::npos);
+        }
+        out += "</table>";
+        pos = tableEnd + 8;
+    }
+    return out;
+}
+
+std::string postProcessHtml(const std::string &rawHtml, bool darkMode, const ResolvedCssTheme &theme) {
+    std::string html = enhanceMarkdownTablesForQt(rawHtml, theme.evenRowBg);
 
     // md4c-html renders a standalone `![alt](src)` image as `<p><img
     // .../></p>` with no other markup, and QTextDocument reserves the
@@ -829,39 +1398,37 @@ std::string postProcessHtml(const std::string &rawHtml, bool darkMode, const std
     // like ordinary text.
     replaceAll(html, "<p><img", "<p align=\"center\" style=\"line-height:1;\"><img");
 
-    // The blockquote/pre text color used to be a hardcoded inline
-    // style="color:..." here, always winning over ANY loaded stylesheet's
-    // own rule for it (inline style beats a CSS class selector no matter
-    // what's loaded) -- confirmed live as the actual cause of "the
-    // blockquote color changes when I switch light/dark even though my
-    // own custom markdownpart.css sets table.blockquote { color: ... }":
-    // the custom CSS's color was never reaching the page at all. Left the
-    // accent-bar/background colors (structural, not something a
-    // text-focused custom stylesheet would reasonably target) hardcoded
-    // per mode, but the TEXT color is now left for whichever stylesheet
-    // loads below (default or custom) to control via its own rules,
-    // inherited normally by the child <td>/<pre> the way CSS is supposed
-    // to work.
-    if (darkMode) {
-        replaceAll(html, "<blockquote>",
-            "<table border=\"0\" class=\"blockquote\" width=\"100%\" cellspacing=\"0\" cellpadding=\"8\"><tr><td width=\"4\" bgcolor=\"#58a6ff\" style=\"padding: 0;\"></td><td width=\"16\" style=\"padding: 0;\"></td><td>");
-        replaceAll(html, "<pre>",
-            "<table border=\"0\" class=\"codeblock\" width=\"100%\" cellspacing=\"0\" cellpadding=\"12\" bgcolor=\"#2d333b\" style=\"margin: 12px 0;\"><tr><td bgcolor=\"#2d333b\"><pre style=\"background-color:#2d333b; margin:0; padding:0; white-space:pre-wrap; word-wrap:break-word;\">");
-        replaceAll(html, "<pre class=",
-            "<table border=\"0\" class=\"codeblock\" width=\"100%\" cellspacing=\"0\" cellpadding=\"12\" bgcolor=\"#2d333b\" style=\"margin: 12px 0;\"><tr><td bgcolor=\"#2d333b\"><pre style=\"background-color:#2d333b; margin:0; padding:0; white-space:pre-wrap; word-wrap:break-word;\" class=");
-    } else {
-        replaceAll(html, "<blockquote>",
-            "<table border=\"0\" class=\"blockquote\" width=\"100%\" cellspacing=\"0\" cellpadding=\"8\"><tr><td width=\"4\" bgcolor=\"#58a6ff\" style=\"padding: 0;\"></td><td width=\"16\" style=\"padding: 0;\"></td><td>");
-        replaceAll(html, "<pre>",
-            "<table border=\"0\" class=\"codeblock\" width=\"100%\" cellspacing=\"0\" cellpadding=\"12\" bgcolor=\"#bec0c4\" style=\"margin: 12px 0;\"><tr><td bgcolor=\"#bec0c4\"><pre style=\"background-color:#bec0c4; margin:0; padding:0; white-space:pre-wrap; word-wrap:break-word;\">");
-        replaceAll(html, "<pre class=",
-            "<table border=\"0\" class=\"codeblock\" width=\"100%\" cellspacing=\"0\" cellpadding=\"12\" bgcolor=\"#bec0c4\" style=\"margin: 12px 0;\"><tr><td bgcolor=\"#bec0c4\"><pre style=\"background-color:#bec0c4; margin:0; padding:0; white-space:pre-wrap; word-wrap:break-word;\" class=");
-    }
+    // Structural HTML wrappers only -- every color and dimension comes from CSS
+    // (`theme`, seeded from DEFAULT_CSS and overridden by any on-disk CSS file).
+    const std::string quotePadStr = std::to_string(theme.quoteCellPaddingPx);
+    const std::string quoteBarWStr = std::to_string(theme.quoteBarWidthPx);
+    const std::string quoteGapWStr = std::to_string(theme.quoteGapPx);
+    const std::string codePadStr = std::to_string(theme.codeblockPaddingPx);
+    const std::string codeMarginStyle =
+        "margin-top: " + std::to_string(theme.codeblockMarginTopPx) +
+        "px; margin-bottom: " + std::to_string(theme.codeblockMarginBottomPx) + "px;";
+
+    std::string blockquoteOpen =
+        "<table border=\"0\" class=\"blockquote\" width=\"100%\" cellspacing=\"0\" cellpadding=\"" + quotePadStr + "\">"
+        "<tr><td width=\"" + quoteBarWStr + "\" bgcolor=\"" + theme.quoteBarColor + "\" style=\"padding: 0;\"></td>"
+        "<td width=\"" + quoteGapWStr + "\" style=\"padding: 0;\"></td><td>";
+    std::string preOpen =
+        "<table border=\"0\" class=\"codeblock\" width=\"100%\" cellspacing=\"0\" cellpadding=\"" + codePadStr +
+        "\" bgcolor=\"" + theme.preBg + "\" style=\"" + codeMarginStyle + "\"><tr><td bgcolor=\"" + theme.preBg +
+        "\"><pre style=\"background-color:" + theme.preBg + "; margin:0; padding:0; white-space:pre-wrap; word-wrap:break-word;\">";
+    std::string preClassOpen =
+        "<table border=\"0\" class=\"codeblock\" width=\"100%\" cellspacing=\"0\" cellpadding=\"" + codePadStr +
+        "\" bgcolor=\"" + theme.preBg + "\" style=\"" + codeMarginStyle + "\"><tr><td bgcolor=\"" + theme.preBg +
+        "\"><pre style=\"background-color:" + theme.preBg + "; margin:0; padding:0; white-space:pre-wrap; word-wrap:break-word;\" class=";
+
+    replaceAll(html, "<blockquote>", blockquoteOpen);
+    replaceAll(html, "<pre>", preOpen);
+    replaceAll(html, "<pre class=", preClassOpen);
 
     replaceAll(html, "</blockquote>", "</td></tr></table>");
     replaceAll(html, "</pre>", "</pre></td></tr></table>");
 
-    std::string hrReplacement = darkMode ? "<hr color=\"#58a6ff\" size=\"2\" />" : "<hr color=\"#58a6ff\" size=\"2\" />";
+    std::string hrReplacement = "<hr color=\"" + theme.hrColor + "\" size=\"2\" style=\"background-color:" + theme.hrColor + ";\" />";
     replaceAll(html, "<hr />", hrReplacement);
     replaceAll(html, "<hr>", hrReplacement);
 
@@ -885,24 +1452,8 @@ std::string postProcessHtml(const std::string &rawHtml, bool darkMode, const std
         }
     }
 
-    // One file covers BOTH themes (see DEFAULT_CSS above) -- no more
-    // "-dark"-suffixed sibling file lookup; the `body.theme-light`/
-    // `body.theme-dark` class selector on <body> below does the
-    // light/dark split within a single stylesheet.
-    std::string cssStr = resolveActiveCss(customCssPath);
-
-    // <body> always carries a class naming the active mode, so a single
-    // custom theme file can hold both a light and a dark ruleset (scoped
-    // as `body.theme-light { ... }` / `body.theme-dark { ... }`) instead of
-    // needing two separate files. Deliberately NOT `@media
-    // (prefers-color-scheme)` -- that's a real browser media query WebKit
-    // (the GTK plugin) would honor but Qt's QTextBrowser (a rich-text
-    // renderer, not a browser engine) does not support at all, which would
-    // make a single theme file behave differently on the two platforms
-    // that share this exact rendering code. A plain class selector is
-    // supported by both.
     std::string bodyClass = darkMode ? "theme-dark" : "theme-light";
-    return "<!DOCTYPE html><html><head><style>" + cssStr + "</style></head><body class=\"" + bodyClass + "\">" + html + "</body></html>";
+    return "<!DOCTYPE html><html><head><style>" + theme.sanitizedCss + "</style></head><body class=\"" + bodyClass + "\">" + html + "</body></html>";
 }
 
 // md4c has no concept of Pandoc/PHP-Markdown-Extra style footnotes: a
@@ -1063,11 +1614,18 @@ std::string processFootnotes(const std::string &htmlIn) {
 }
 
 std::string renderMarkdown(const std::string &markdown, bool darkMode, const std::string &customCssPath, const std::string &mathFontClmPath) {
+    ResolvedCssTheme theme = resolveCssTheme(resolveActiveCssSource(customCssPath), darkMode);
+    g_lastBodyPaddingPx = theme.bodyPaddingPx;
+    g_lastBodyBgColor = theme.bodyBg;
+    g_lastBodyFgColor = theme.bodyFg;
+    g_lastBodyBgArgb = theme.bodyBgArgb;
+    g_lastBodyFgArgb = theme.bodyFgArgb;
+
     std::string html = parseMarkdownToHtml(markdown);
     html = processFootnotes(html);
     html = replaceDiagramBlocks(html, darkMode, customCssPath);
-    html = replaceMathTags(html, darkMode, mathFontClmPath);
-    std::string result = postProcessHtml(html, darkMode, customCssPath);
+    html = replaceMathTags(html, theme.bodyFgArgb, mathFontClmPath);
+    std::string result = postProcessHtml(html, darkMode, theme);
     return result;
 }
 
@@ -1192,6 +1750,26 @@ void setChartRendererMode(const std::string &mode) {
 
 std::string getLastAutoResolvedCssPath() {
     return g_lastAutoResolvedCssPath;
+}
+
+double getLastBodyPaddingPx() {
+    return g_lastBodyPaddingPx;
+}
+
+std::string getLastBodyBgColor() {
+    return g_lastBodyBgColor;
+}
+
+std::string getLastBodyFgColor() {
+    return g_lastBodyFgColor;
+}
+
+uint32_t getLastBodyBgArgb() {
+    return g_lastBodyBgArgb;
+}
+
+uint32_t getLastBodyFgArgb() {
+    return g_lastBodyFgArgb;
 }
 
 std::vector<MathFontInfo> availableMathFonts() {

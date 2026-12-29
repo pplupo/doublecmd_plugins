@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(markdownview VERSION 0.1.0 LANGUAGES C CXX)
+project(markdownview VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -249,9 +249,17 @@ if(ENABLE_QT6)
 
         # Statically link standard C++ runtime to prevent GLIBCXX version
         # mismatches across environments.
+        #
+        # Export ONLY the WLX "List*" C ABI (see wlx_exports.map). Without
+        # this the plugin's vendored md4c symbols are exported at default
+        # visibility and get interposed by the system libmd4c.so.0 that
+        # Qt6Gui itself pulls in -- an ABI mismatch that segfaults DC on
+        # some documents. The version script keeps every intra-module
+        # reference bound to the vendored copy.
         target_link_options(markdownview_qt6 PRIVATE
             -static-libstdc++
             -static-libgcc
+            "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/wlx_exports.map"
         )
 
         set_target_properties(markdownview_qt6 PROPERTIES
@@ -299,6 +307,14 @@ if(ENABLE_GTK3)
             ${PangoMM_LIBRARIES}
             ${Freetype2_LIBRARIES}
             Fontconfig::Fontconfig
+        )
+        # Export ONLY the WLX "List*" C ABI (see wlx_exports.map), same as
+        # the qt6 target -- keeps the vendored md4c (and everything else)
+        # from being exported and interposed by a system md4c in the host
+        # process. No -static-libstdc++ here, so this only localizes the
+        # plugin's own symbols; the shared libstdc++.so is untouched.
+        target_link_options(markdownview_gtk3 PRIVATE
+            "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/wlx_exports.map"
         )
         # Deliberately NOT -static-libstdc++/-static-libgcc (unlike the qt6
         # target above). Confirmed via a live gdb session: statically linking
