@@ -14,6 +14,8 @@ extern "C" {
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <vector>
 
 #ifndef DCGIT_HELPER_BINARY
@@ -148,7 +150,10 @@ std::string resolveHelperExecutablePath() {
     if (!dir.empty()) {
         fs::path candidate = fs::path(dir) / DCGIT_HELPER_BINARY;
         std::error_code ec;
-        if (fs::exists(candidate, ec)) {
+        if (fs::is_regular_file(candidate, ec)) {
+            if (access(candidate.c_str(), X_OK) != 0) {
+                (void)chmod(candidate.c_str(), 0755);
+            }
             return candidate.string();
         }
     }

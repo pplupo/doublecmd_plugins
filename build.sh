@@ -72,11 +72,22 @@ install -m 644 wdx/mediainfo/luajit/*.lua      release/wdx/mediainfo/
 install -m 644 wdx/translitwdx/translitwdx.lua release/wdx/translitwdx/
 install -m 644 wdx/translitwdx/readme.txt      release/wdx/translitwdx/
 
-# --- CMake-based WLX plugins (GTK3 and/or Qt6, each built as far as its
+# --- CMake-based WFX / WLX plugins (GTK3 and/or Qt6, each built as far as its
 # available toolkit dependencies allow -- each plugin's own CMakeLists
 # defaults ENABLE_GTK3/ENABLE_QT6 to ON and silently skips a toolkit target
 # whose dependencies aren't present, hence the "[ -f ... ] &&" guards below
 # rather than assuming both always got built) ---
+
+# dcgit: Qt6 required, GTK3 optional (WFX plugin + companion UI helper binaries)
+mkdir -p release/wfx/dcgit
+mkdir -p wfx/dcgit/build
+(cd wfx/dcgit/build && cmake -DENABLE_TESTS=OFF .. && make)
+install -m 644 wfx/dcgit/build/dcgit_qt6.wfx release/wfx/dcgit/
+install -m 755 wfx/dcgit/build/dcgit_qt6     release/wfx/dcgit/
+[ -f wfx/dcgit/build/dcgit_gtk3.wfx ] && install -m 644 wfx/dcgit/build/dcgit_gtk3.wfx release/wfx/dcgit/
+[ -f wfx/dcgit/build/dcgit_gtk3 ]     && install -m 755 wfx/dcgit/build/dcgit_gtk3     release/wfx/dcgit/
+install -m 644 wfx/dcgit/*.md  release/wfx/dcgit/
+install -m 644 wfx/dcgit/*.png release/wfx/dcgit/
 
 # csvview: Qt6 required, GTK3 optional
 mkdir -p release/wlx/csvview
