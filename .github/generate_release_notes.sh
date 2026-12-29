@@ -47,6 +47,7 @@ row wlx/dbview        "GTK3 + Qt6"       "Multi-engine DB viewer/editor (SQLite,
 row wlx/structview    "GTK3 + Qt6"       "JSON/XML/INI structured text viewer/editor"
 row wlx/certview      "GTK3 + Qt6"       "Certificates, keys, and trust stores inspector"
 row wlx/sourceview    "GTK3 only"        "Text editor with syntax highlighting"
+row wlx/htmlview      "GTK3 + Qt6"       "Sandboxed HTML preview (WebKitGTK / QtWebEngine)"
 row wlx/kpartview     "Qt6 + KDE Frameworks 6" "Universal KDE KParts host (Okular, etc.)"
 row wlx/officeview    "GTK3 + Qt6"       "MS Office / OpenDocument file preview"
 row wlx/logview       "GTK3 + Qt6"       "Large log file viewer with search/filter"

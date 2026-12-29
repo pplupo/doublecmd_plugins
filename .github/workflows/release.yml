@@ -71,29 +71,34 @@ jobs:
           qt6-base-dev-tools \
           qt6-svg-dev \
           libqt6opengl6-dev
+        if apt-cache show qt6-webengine-dev >/dev/null 2>&1; then
+          sudo apt install -y qt6-webengine-dev
+        fi
 
     - name: Install structview's yaml-cpp dependency
       run: sudo apt install -y libyaml-cpp-dev
 
-    # Best-effort: KDE Frameworks 6 packaging on a given Ubuntu release can
-    # lag behind Qt6 itself. If these aren't available, kpartview and kate
-    # (the only two plugins that need them) are skipped further down via
-    # `cmake --build . --target <name> || true` rather than failing the
-    # whole workflow.
+    # Best-effort: KDE Frameworks 6 packaging is not in Ubuntu 24.04's archive
+    # (noble ships KF5). Check apt-cache before installing so an unavailable
+    # KF6 package set skips cleanly with exit code 0 rather than failing apt
+    # with exit code 100 and emitting a red ##[error] annotation on the run.
     - name: Install KDE Frameworks 6 (kpartview, kate) - best effort
-      continue-on-error: true
       run: |
-        sudo apt install -y \
-          extra-cmake-modules \
-          libkf6parts-dev \
-          libkf6kio-dev \
-          libkf6coreaddons-dev \
-          libkf6xmlgui-dev \
-          libkf6texteditor-dev \
-          libkf6config-dev
+        sudo apt install -y extra-cmake-modules
+        if apt-cache show libkf6parts-dev >/dev/null 2>&1; then
+          sudo apt install -y \
+            libkf6parts-dev \
+            libkf6kio-dev \
+            libkf6coreaddons-dev \
+            libkf6xmlgui-dev \
+            libkf6texteditor-dev \
+            libkf6config-dev
+        else
+          echo "KDE Frameworks 6 packages not available on this runner -- skipping kpartview and kate"
+        fi
 
     - name: Checkout source
-      uses: actions/checkout@v2
+      uses: actions/checkout@v4
 
     - name: Build packages
       run: ./build.sh

@@ -2,6 +2,7 @@
 
 export OS_TARGET=$(fpc -iTO)
 export CPU_TARGET=$(fpc -iTP)
+export JOBS=$(nproc 2>/dev/null || echo 4)
 
 export ARCH=$CPU_TARGET-$OS_TARGET
 
@@ -81,7 +82,7 @@ install -m 644 wdx/translitwdx/readme.txt      release/wdx/translitwdx/
 # dcgit: Qt6 required, GTK3 optional (WFX plugin + companion UI helper binaries)
 mkdir -p release/wfx/dcgit
 mkdir -p wfx/dcgit/build
-(cd wfx/dcgit/build && cmake -DENABLE_TESTS=OFF .. && make)
+(cd wfx/dcgit/build && cmake -DENABLE_TESTS=OFF .. && make -j"$JOBS")
 install -m 644 wfx/dcgit/build/dcgit_qt6.wfx release/wfx/dcgit/
 install -m 755 wfx/dcgit/build/dcgit_qt6     release/wfx/dcgit/
 [ -f wfx/dcgit/build/dcgit_gtk3.wfx ] && install -m 644 wfx/dcgit/build/dcgit_gtk3.wfx release/wfx/dcgit/
@@ -92,7 +93,7 @@ install -m 644 wfx/dcgit/*.png release/wfx/dcgit/
 # csvview: Qt6 required, GTK3 optional
 mkdir -p release/wlx/csvview
 mkdir -p wlx/csvview/build
-(cd wlx/csvview/build && cmake .. && make)
+(cd wlx/csvview/build && cmake .. && make -j"$JOBS")
 install -m 644 wlx/csvview/build/csvview_qt6.wlx release/wlx/csvview/
 [ -f wlx/csvview/build/csvview_gtk3.wlx ] && install -m 644 wlx/csvview/build/csvview_gtk3.wlx release/wlx/csvview/
 cp -r wlx/csvview/langs release/wlx/csvview/
@@ -102,7 +103,7 @@ install -m 644 wlx/csvview/*.png release/wlx/csvview/
 # dbview: Qt6 required, GTK3 optional
 mkdir -p release/wlx/dbview
 mkdir -p wlx/dbview/build
-(cd wlx/dbview/build && cmake .. && make)
+(cd wlx/dbview/build && cmake .. && make -j"$JOBS")
 install -m 644 wlx/dbview/build/dbview_qt6.wlx release/wlx/dbview/
 [ -f wlx/dbview/build/dbview_gtk3.wlx ] && install -m 644 wlx/dbview/build/dbview_gtk3.wlx release/wlx/dbview/
 install -m 644 wlx/dbview/*.md release/wlx/dbview/
@@ -111,7 +112,7 @@ install -m 644 wlx/dbview/*.png release/wlx/dbview/
 # structview: Qt6 required, GTK3 optional
 mkdir -p release/wlx/structview
 mkdir -p wlx/structview/build
-(cd wlx/structview/build && cmake .. && make)
+(cd wlx/structview/build && cmake .. && make -j"$JOBS")
 install -m 644 wlx/structview/build/structview_qt6.wlx release/wlx/structview/
 [ -f wlx/structview/build/structview_gtk3.wlx ] && install -m 644 wlx/structview/build/structview_gtk3.wlx release/wlx/structview/
 install -m 644 wlx/structview/*.md release/wlx/structview/
@@ -120,7 +121,7 @@ install -m 644 wlx/structview/*.png release/wlx/structview/
 # certview: Qt6 required, GTK3 optional
 mkdir -p release/wlx/certview
 mkdir -p wlx/certview/build
-(cd wlx/certview/build && cmake .. && make)
+(cd wlx/certview/build && cmake .. && make -j"$JOBS")
 install -m 644 wlx/certview/build/certview_qt6.wlx release/wlx/certview/
 [ -f wlx/certview/build/certview_gtk3.wlx ] && install -m 644 wlx/certview/build/certview_gtk3.wlx release/wlx/certview/
 install -m 644 wlx/certview/*.md release/wlx/certview/
@@ -128,7 +129,7 @@ install -m 644 wlx/certview/*.md release/wlx/certview/
 # sourceview: GTK3 only, no Qt6 variant exists
 mkdir -p release/wlx/sourceview
 mkdir -p wlx/sourceview/build
-(cd wlx/sourceview/build && cmake .. && make)
+(cd wlx/sourceview/build && cmake .. && make -j"$JOBS")
 install -m 644 wlx/sourceview/build/sourceview_gtk3.wlx release/wlx/sourceview/
 install -m 644 wlx/sourceview/*.md release/wlx/sourceview/
 
@@ -138,7 +139,7 @@ install -m 644 wlx/sourceview/*.md release/wlx/sourceview/
 # distro/runner, and neither edition is required for the other to build.
 mkdir -p release/wlx/htmlview
 mkdir -p wlx/htmlview/build
-(cd wlx/htmlview/build && cmake .. && make) || echo "htmlview build failed (likely missing Qt6 WebEngineWidgets or webkit2gtk-4.1) -- skipping"
+(cd wlx/htmlview/build && cmake .. && make -j"$JOBS") || echo "htmlview build failed (likely missing Qt6 WebEngineWidgets or webkit2gtk-4.1) -- skipping"
 [ -f wlx/htmlview/build/htmlview_qt6.wlx ] && install -m 644 wlx/htmlview/build/htmlview_qt6.wlx release/wlx/htmlview/
 [ -f wlx/htmlview/build/htmlview_gtk3.wlx ] && install -m 644 wlx/htmlview/build/htmlview_gtk3.wlx release/wlx/htmlview/
 install -m 644 wlx/htmlview/*.md release/wlx/htmlview/
@@ -148,7 +149,7 @@ install -m 644 wlx/htmlview/*.md release/wlx/htmlview/
 # and this is the only plugin that depends on it besides kate.
 mkdir -p release/wlx/kpartview
 mkdir -p wlx/kpartview/build
-(cd wlx/kpartview/build && cmake .. && make) || echo "kpartview build failed (likely missing KDE Frameworks 6) -- skipping"
+(cd wlx/kpartview/build && cmake .. && make -j"$JOBS") || echo "kpartview build failed (likely missing KDE Frameworks 6) -- skipping"
 [ -f wlx/kpartview/build/kpartview_host_qt6.wlx ] && install -m 644 wlx/kpartview/build/kpartview_host_qt6.wlx release/wlx/kpartview/
 install -m 644 wlx/kpartview/*.md release/wlx/kpartview/
 install -m 644 wlx/kpartview/*.png release/wlx/kpartview/
@@ -156,7 +157,7 @@ install -m 644 wlx/kpartview/*.png release/wlx/kpartview/
 # officeview: Qt6 required, GTK3 optional
 mkdir -p release/wlx/officeview
 mkdir -p wlx/officeview/build
-(cd wlx/officeview/build && cmake .. && make)
+(cd wlx/officeview/build && cmake .. && make -j"$JOBS")
 install -m 644 wlx/officeview/build/officeview_qt6.wlx release/wlx/officeview/
 [ -f wlx/officeview/build/officeview_gtk3.wlx ] && install -m 644 wlx/officeview/build/officeview_gtk3.wlx release/wlx/officeview/
 install -m 644 wlx/officeview/*.md release/wlx/officeview/
@@ -164,18 +165,18 @@ install -m 644 wlx/officeview/*.md release/wlx/officeview/
 # logview: Qt6 required, GTK3 optional
 mkdir -p release/wlx/logview
 mkdir -p wlx/logview/build
-(cd wlx/logview/build && cmake .. && make)
-install -m 644 wlx/logview/build/logviewer.wlx release/wlx/logview/
-[ -f wlx/logview/build/logviewer_gtk3.wlx ] && install -m 644 wlx/logview/build/logviewer_gtk3.wlx release/wlx/logview/
+(cd wlx/logview/build && cmake .. && make -j"$JOBS")
+install -m 644 wlx/logview/build/logview_qt6.wlx release/wlx/logview/
+[ -f wlx/logview/build/logview_gtk3.wlx ] && install -m 644 wlx/logview/build/logview_gtk3.wlx release/wlx/logview/
 install -m 644 wlx/logview/*.md release/wlx/logview/
 install -m 644 wlx/logview/*.png release/wlx/logview/
 
 # mpv_wayland: Qt6 required, GTK3 optional
 mkdir -p release/wlx/mpv_wayland
 mkdir -p wlx/mpv_wayland/build
-(cd wlx/mpv_wayland/build && cmake .. && make)
-install -m 644 wlx/mpv_wayland/build/mpv_wayland_qt6.wlx release/wlx/mpv_wayland/
-[ -f wlx/mpv_wayland/build/mpv_wayland_gtk3.wlx ] && install -m 644 wlx/mpv_wayland/build/mpv_wayland_gtk3.wlx release/wlx/mpv_wayland/
+(cd wlx/mpv_wayland/build && cmake .. && make -j"$JOBS")
+install -m 644 wlx/mpv_wayland/build/mpvview_qt6.wlx release/wlx/mpv_wayland/
+[ -f wlx/mpv_wayland/build/mpvview_gtk3.wlx ] && install -m 644 wlx/mpv_wayland/build/mpvview_gtk3.wlx release/wlx/mpv_wayland/
 install -m 644 wlx/mpv_wayland/*.md release/wlx/mpv_wayland/
 install -m 644 wlx/mpv_wayland/*.png release/wlx/mpv_wayland/
 
@@ -183,7 +184,7 @@ install -m 644 wlx/mpv_wayland/*.png release/wlx/mpv_wayland/
 # Tolerant of failure, same reasoning as kpartview above.
 mkdir -p release/wlx/kate
 mkdir -p wlx/kate/build
-(cd wlx/kate/build && cmake .. && make) || echo "kate build failed (likely missing KDE Frameworks 6) -- skipping"
+(cd wlx/kate/build && cmake .. && make -j"$JOBS") || echo "kate build failed (likely missing KDE Frameworks 6) -- skipping"
 [ -f wlx/kate/build/kate_qt6.wlx ] && install -m 644 wlx/kate/build/kate_qt6.wlx release/wlx/kate/
 install -m 644 wlx/kate/*.md release/wlx/kate/
 install -m 644 wlx/kate/*.png release/wlx/kate/
@@ -191,7 +192,7 @@ install -m 644 wlx/kate/*.png release/wlx/kate/
 # diagramview: Qt6 required, GTK3 optional
 mkdir -p release/wlx/diagramview
 mkdir -p wlx/diagramview/build
-(cd wlx/diagramview/build && cmake .. && make)
+(cd wlx/diagramview/build && cmake .. && make -j"$JOBS")
 install -m 644 wlx/diagramview/build/diagramview_qt6.wlx release/wlx/diagramview/
 [ -f wlx/diagramview/build/diagramview_gtk3.wlx ] && install -m 644 wlx/diagramview/build/diagramview_gtk3.wlx release/wlx/diagramview/
 install -m 644 wlx/diagramview/config.json release/wlx/diagramview/
@@ -201,7 +202,7 @@ install -m 644 wlx/diagramview/*.png release/wlx/diagramview/
 # mdk: Qt6 required, GTK3 optional
 mkdir -p release/wlx/mdk
 mkdir -p wlx/mdk/build
-(cd wlx/mdk/build && cmake .. && make)
+(cd wlx/mdk/build && cmake .. && make -j"$JOBS")
 install -m 644 wlx/mdk/build/mdk_qt6.wlx release/wlx/mdk/
 [ -f wlx/mdk/build/mdk_gtk3.wlx ] && install -m 644 wlx/mdk/build/mdk_gtk3.wlx release/wlx/mdk/
 install -m 644 wlx/mdk/*.md release/wlx/mdk/
@@ -234,7 +235,7 @@ build_markdownview_variant() {
 
   mkdir -p "release/wlx/${variant_dir}" "$build_dir"
   (cd "$build_dir" && cmake -DENABLE_VLCONVERT="$vlconvert" \
-                            -DENABLE_LOCAL_DIAGRAMS="$local_diagrams" ../ && make)
+                            -DENABLE_LOCAL_DIAGRAMS="$local_diagrams" ../ && make -j"$JOBS")
   install -m 644 "${build_dir}/markdownview_qt6.wlx" "release/wlx/${variant_dir}/"
   [ -f "${build_dir}/markdownview_gtk3.wlx" ] \
     && install -m 644 "${build_dir}/markdownview_gtk3.wlx" "release/wlx/${variant_dir}/"
@@ -264,6 +265,10 @@ for category_dir in */; do
   for plugin_dir in "$category_dir"*/; do
     plugin_dir=${plugin_dir%/}
     plugin_name=$(basename "$plugin_dir")
+    if ! find "$plugin_dir" -type f ! -name "*.md" ! -name "*.png" ! -name "*.jpg" ! -name "*.jpeg" ! -name "*.gif" | grep -q .; then
+      echo "build.sh: skipping zip for $plugin_name -- no runtime binaries present"
+      continue
+    fi
     (cd "$plugin_dir" && zip -rq "../../../${plugin_name}-$(date +%y.%m.%d)-$ARCH.zip" . \
       -x "*.md" "*.png" "*.jpg" "*.jpeg" "*.gif")
   done
