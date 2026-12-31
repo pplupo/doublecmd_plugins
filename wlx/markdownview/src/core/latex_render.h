@@ -56,6 +56,7 @@ std::string addLatexFont(const std::string &clmPath, const std::string &otfPath)
 /// Returns empty on failure (unparseable LaTeX, unknown font name, etc.)
 /// -- the caller falls back to plain-text rendering of the source
 /// expression.
-std::vector<uint8_t> renderLatexToPng(const std::string &tex, uint32_t fgColorArgb,
+std::vector<uint8_t> renderLatexToPng(const std::string &tex, bool isDisplay,
+                                       uint32_t fgColorArgb,
                                        const std::string &mathFontName,
                                        int &logicalWidth, int &logicalHeight);

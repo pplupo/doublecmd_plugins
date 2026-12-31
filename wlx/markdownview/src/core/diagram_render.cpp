@@ -247,16 +247,70 @@ void setKrokiBaseUrl(const std::string &url)
     if (!trimmed.empty()) g_krokiBaseUrl = trimmed;
 }
 
+// Inserts `initLine` (ending in '\n') at the top of `code`, except when `code`
+// starts with a YAML frontmatter block (`---\n...\n---\n`), which Mermaid
+// requires to remain on line 1 -- in that case `initLine` is placed
+// immediately after the closing fence line.
+std::string insertMermaidInitAfterFrontmatter(const std::string &code, const std::string &initLine)
+{
+    size_t i = 0;
+    if (code.size() >= 3 &&
+        (unsigned char)code[0] == 0xEF &&
+        (unsigned char)code[1] == 0xBB &&
+        (unsigned char)code[2] == 0xBF) {
+        i = 3;
+    }
+    while (i < code.size() && (code[i] == ' ' || code[i] == '\t' || code[i] == '\r' || code[i] == '\n')) ++i;
+
+    auto matchFenceLine = [&](size_t lineStart, bool allowDots, size_t &afterLine) -> bool {
+        if (lineStart + 3 > code.size()) return false;
+        bool ok = (code.compare(lineStart, 3, "---") == 0) ||
+                  (allowDots && code.compare(lineStart, 3, "...") == 0);
+        if (!ok) return false;
+        size_t p = lineStart + 3;
+        while (p < code.size() && (code[p] == ' ' || code[p] == '\t')) ++p;
+        if (p < code.size() && code[p] == '\r') ++p;
+        if (p == code.size()) { afterLine = p; return true; }
+        if (code[p] == '\n') { afterLine = p + 1; return true; }
+        return false;
+    };
+
+    size_t afterOpen = 0;
+    if (matchFenceLine(i, false, afterOpen) && afterOpen < code.size()) {
+        size_t linePos = afterOpen;
+        while (linePos < code.size()) {
+            size_t afterClose = 0;
+            if (matchFenceLine(linePos, true, afterClose)) {
+                std::string out = code.substr(0, afterClose);
+                if (!out.empty() && out.back() != '\n') out += '\n';
+                out += initLine;
+                out += code.substr(afterClose);
+                return out;
+            }
+            size_t nl = code.find('\n', linePos);
+            if (nl == std::string::npos) break;
+            linePos = nl + 1;
+        }
+    }
+    return initLine + code;
+}
+
 // The theme block rides along INSIDE the source as a `%%{init}%%`
 // directive rather than being a request parameter, which is why the same
 // decorated string works unchanged against mermaid.ink and against a
 // locally linked mermaid-little -- both hand it to the same mermaid
 // dialect. Split out of renderMermaidWeb so the local path gets identical
 // styling instead of quietly rendering unthemed.
+//
+// Top-level `"htmlLabels": false` is required in addition to the per-diagram
+// sub-objects (`flowchart`, `sequence`, ...): Mermaid v11 (`data-look="neo"`
+// on mermaid.ink) checks root `config.htmlLabels` when deciding between
+// `<foreignObject>` HTML and native SVG `<text>`/`<tspan>` rows.
 std::string mermaidWithTheme(const std::string &code, bool darkMode)
 {
     std::string theme = darkMode ? "\"dark\"" : "\"default\"";
     std::string config = "%%{init: {\"theme\": " + theme +
+        ", \"htmlLabels\": false"
         ", \"flowchart\": {\"htmlLabels\": false}, \"sequence\": {\"htmlLabels\": false}, "
         "\"gantt\": {\"htmlLabels\": false}, \"journey\": {\"htmlLabels\": false}, "
         "\"class\": {\"htmlLabels\": false}, \"state\": {\"htmlLabels\": false}, "
@@ -273,7 +327,7 @@ std::string mermaidWithTheme(const std::string &code, bool darkMode)
         "\"activationBorderColor\": \"" + std::string(kAccentColor) + "\", "
         "\"labelBoxBorderColor\": \"" + std::string(kAccentColor) + "\", "
         "\"signalColor\": \"" + std::string(kAccentColor) + "\"}}}%%\n";
-    return config + code;
+    return insertMermaidInitAfterFrontmatter(code, config);
 }
 
 // Same idea as mermaidWithTheme: the skinparams live in the source, so one
@@ -531,73 +585,663 @@ std::string removeNumericEmAttr(const std::string &s, const std::string &name)
     return s.substr(0, ms) + s.substr(me);
 }
 
-// Regex `<foreignObject\s+width="([^"]+)"\s+height="([^"]+)"[^>]*>.*?
-// <span[^>]*>(?:<p>)?(.*?)(?:</p>)?</span>.*?</foreignObject>`. The lazy
-// `.*?` quantifiers are naturally reproduced by std::string::find() picking
-// the FIRST occurrence of what follows -- the standard equivalence between
-// non-greedy regex matching and a linear "find the next occurrence" scan.
-// One simplification from the original: `.` in ECMAScript regex mode doesn't
-// match newlines by default (not set here), while find() does span them;
-// immaterial for real mermaid/plantuml output, where these spans are always
-// single-line.
+// Finds `<foreignObject ...>...</foreignObject>` (tolerating any attribute
+// order on `<foreignObject>`) and extracts its `width`, `height`, and inner
+// label HTML from the outermost `<span...>...</span>` (or `<div...>`) inside.
 bool findForeignObject(const std::string &s, size_t from, size_t &matchStart, size_t &matchEnd,
-                       std::string &width, std::string &height, std::string &innerText)
+                       std::string &width, std::string &height, std::string &innerHtml)
 {
     size_t pos = from;
     while (true) {
         pos = s.find("<foreignObject", pos);
         if (pos == std::string::npos) return false;
-        size_t p = pos + 14;
-        if (p >= s.size() || !isspace((unsigned char)s[p])) { pos += 14; continue; }
-        while (p < s.size() && isspace((unsigned char)s[p])) ++p;
-        if (s.compare(p, 7, "width=\"") != 0) { pos += 14; continue; }
-        p += 7;
-        size_t wEnd = s.find('"', p);
-        if (wEnd == std::string::npos) return false;
-        if (wEnd == p) { pos += 14; continue; } // width="" doesn't match [^"]+ (one or more)
-        std::string w = s.substr(p, wEnd - p);
-        p = wEnd + 1;
-        if (p >= s.size() || !isspace((unsigned char)s[p])) { pos += 14; continue; }
-        while (p < s.size() && isspace((unsigned char)s[p])) ++p;
-        if (s.compare(p, 8, "height=\"") != 0) { pos += 14; continue; }
-        p += 8;
-        size_t hEnd = s.find('"', p);
-        if (hEnd == std::string::npos) return false;
-        if (hEnd == p) { pos += 14; continue; }
-        std::string h = s.substr(p, hEnd - p);
-        p = hEnd + 1;
-        size_t tagEnd = s.find('>', p);
+        size_t afterName = pos + 14;
+        if (afterName >= s.size() || (!isspace((unsigned char)s[afterName]) && s[afterName] != '>')) {
+            pos += 14;
+            continue;
+        }
+        size_t tagEnd = s.find('>', afterName);
         if (tagEnd == std::string::npos) return false;
-        p = tagEnd + 1;
-        size_t spanPos = s.find("<span", p);
-        if (spanPos == std::string::npos) return false;
-        size_t spanTagEnd = s.find('>', spanPos);
-        if (spanTagEnd == std::string::npos) return false;
-        size_t contentStart = spanTagEnd + 1;
-        if (s.compare(contentStart, 3, "<p>") == 0) contentStart += 3;
-        size_t spanClose = s.find("</span>", contentStart);
-        if (spanClose == std::string::npos) return false;
-        size_t contentEnd = spanClose;
-        static const std::string pClose = "</p>";
-        if (contentEnd >= contentStart + pClose.size() &&
-            s.compare(contentEnd - pClose.size(), pClose.size(), pClose) == 0)
-            contentEnd -= pClose.size();
-        std::string inner = s.substr(contentStart, contentEnd - contentStart);
-        size_t afterSpan = spanClose + 7;
-        size_t fEnd = s.find("</foreignObject>", afterSpan);
+        std::string foAttrs = s.substr(afterName, tagEnd - afterName);
+
+        size_t wMs, wMe, hMs, hMe;
+        std::string w, h;
+        if (!findQuotedAttr(foAttrs, "width", 0, wMs, wMe, w) || w.empty() ||
+            !findQuotedAttr(foAttrs, "height", 0, hMs, hMe, h) || h.empty()) {
+            pos = tagEnd + 1;
+            continue;
+        }
+
+        size_t fEnd = s.find("</foreignObject>", tagEnd + 1);
         if (fEnd == std::string::npos) return false;
+
+        std::string body = s.substr(tagEnd + 1, fEnd - (tagEnd + 1));
+        std::string extracted = body;
+        size_t spanPos = body.find("<span");
+        if (spanPos != std::string::npos) {
+            size_t spanOpenEnd = body.find('>', spanPos);
+            size_t spanClose = body.rfind("</span>");
+            if (spanOpenEnd != std::string::npos && spanClose != std::string::npos && spanClose > spanOpenEnd) {
+                extracted = body.substr(spanOpenEnd + 1, spanClose - (spanOpenEnd + 1));
+            }
+        }
+
         matchStart = pos;
         matchEnd = fEnd + 16;
-        width = w; height = h; innerText = inner;
+        width = std::move(w);
+        height = std::move(h);
+        innerHtml = std::move(extracted);
         return true;
     }
+}
+
+struct StyledTextRun {
+    std::string text;
+    bool bold = false;
+    bool italic = false;
+};
+
+void appendUtf8Codepoint(std::string &out, uint32_t cp)
+{
+    if (cp <= 0x7F) {
+        out += (char)cp;
+    } else if (cp <= 0x7FF) {
+        out += (char)(0xC0 | (cp >> 6));
+        out += (char)(0x80 | (cp & 0x3F));
+    } else if (cp <= 0xFFFF) {
+        out += (char)(0xE0 | (cp >> 12));
+        out += (char)(0x80 | ((cp >> 6) & 0x3F));
+        out += (char)(0x80 | (cp & 0x3F));
+    } else if (cp <= 0x10FFFF) {
+        out += (char)(0xF0 | (cp >> 18));
+        out += (char)(0x80 | ((cp >> 12) & 0x3F));
+        out += (char)(0x80 | ((cp >> 6) & 0x3F));
+        out += (char)(0x80 | (cp & 0x3F));
+    }
+}
+
+std::string decodeHtmlEntities(const std::string &in)
+{
+    std::string out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (in[i] == '&') {
+            size_t semi = in.find(';', i + 1);
+            if (semi != std::string::npos && semi - i <= 12) {
+                std::string ent = in.substr(i + 1, semi - (i + 1));
+                if (ent == "amp") { out += '&'; i = semi; continue; }
+                if (ent == "lt") { out += '<'; i = semi; continue; }
+                if (ent == "gt") { out += '>'; i = semi; continue; }
+                if (ent == "quot") { out += '"'; i = semi; continue; }
+                if (ent == "apos" || ent == "#39") { out += '\''; i = semi; continue; }
+                if (ent == "nbsp" || ent == "#160") { out += ' '; i = semi; continue; }
+                if (ent == "ndash") { appendUtf8Codepoint(out, 0x2013); i = semi; continue; }
+                if (ent == "mdash") { appendUtf8Codepoint(out, 0x2014); i = semi; continue; }
+                if (ent == "hellip") { appendUtf8Codepoint(out, 0x2026); i = semi; continue; }
+                if (ent == "bull") { appendUtf8Codepoint(out, 0x2022); i = semi; continue; }
+                if (ent == "middot") { appendUtf8Codepoint(out, 0x00B7); i = semi; continue; }
+                if (ent == "lsquo") { appendUtf8Codepoint(out, 0x2018); i = semi; continue; }
+                if (ent == "rsquo") { appendUtf8Codepoint(out, 0x2019); i = semi; continue; }
+                if (ent == "ldquo") { appendUtf8Codepoint(out, 0x201C); i = semi; continue; }
+                if (ent == "rdquo") { appendUtf8Codepoint(out, 0x201D); i = semi; continue; }
+                if (ent == "rarr") { appendUtf8Codepoint(out, 0x2192); i = semi; continue; }
+                if (ent == "larr") { appendUtf8Codepoint(out, 0x2190); i = semi; continue; }
+                if (ent == "harr") { appendUtf8Codepoint(out, 0x2194); i = semi; continue; }
+                if (ent == "times") { appendUtf8Codepoint(out, 0x00D7); i = semi; continue; }
+                if (ent == "minus") { appendUtf8Codepoint(out, 0x2212); i = semi; continue; }
+                if (ent == "le") { appendUtf8Codepoint(out, 0x2264); i = semi; continue; }
+                if (ent == "ge") { appendUtf8Codepoint(out, 0x2265); i = semi; continue; }
+                if (ent == "ne") { appendUtf8Codepoint(out, 0x2260); i = semi; continue; }
+                if (!ent.empty() && ent[0] == '#') {
+                    char *endPtr = nullptr;
+                    unsigned long cp = 0;
+                    if (ent.size() > 2 && (ent[1] == 'x' || ent[1] == 'X'))
+                        cp = std::strtoul(ent.c_str() + 2, &endPtr, 16);
+                    else if (ent.size() > 1)
+                        cp = std::strtoul(ent.c_str() + 1, &endPtr, 10);
+                    if (endPtr && *endPtr == '\0' && cp > 0 && cp <= 0x10FFFF) {
+                        appendUtf8Codepoint(out, (uint32_t)cp);
+                        i = semi;
+                        continue;
+                    }
+                }
+            }
+        }
+        out += in[i];
+    }
+    return out;
+}
+
+std::string escapeXmlText(const std::string &in)
+{
+    std::string out;
+    out.reserve(in.size() + 8);
+    for (char c : in) {
+        switch (c) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            default:  out += c; break;
+        }
+    }
+    return out;
+}
+
+size_t utf8CharCount(const std::string &s)
+{
+    size_t n = 0;
+    for (unsigned char c : s) {
+        if ((c & 0xC0) != 0x80) ++n;
+    }
+    return n;
+}
+
+std::vector<StyledTextRun> trimStyledLine(const std::vector<StyledTextRun> &line)
+{
+    std::vector<StyledTextRun> res = line;
+    while (!res.empty()) {
+        auto &s = res.front().text;
+        size_t first = s.find_first_not_of(' ');
+        if (first == std::string::npos) res.erase(res.begin());
+        else { if (first > 0) s.erase(0, first); break; }
+    }
+    while (!res.empty()) {
+        auto &s = res.back().text;
+        size_t last = s.find_last_not_of(' ');
+        if (last == std::string::npos) res.pop_back();
+        else { if (last + 1 < s.size()) s.erase(last + 1); break; }
+    }
+    return res;
+}
+
+std::vector<std::vector<StyledTextRun>> wrapStyledLine(const std::vector<StyledTextRun> &runs, size_t maxChars)
+{
+    std::vector<StyledTextRun> trimmed = trimStyledLine(runs);
+    if (trimmed.empty()) return {{}};
+    if (maxChars == 0) return {trimmed};
+
+    // Tokenize into words keeping per-character bold/italic style.
+    struct WordToken { std::vector<StyledTextRun> parts; size_t charLen = 0; };
+    std::vector<WordToken> words;
+    WordToken cur;
+    for (const auto &r : trimmed) {
+        size_t i = 0;
+        while (i < r.text.size()) {
+            if (r.text[i] == ' ') {
+                if (cur.charLen > 0) { words.push_back(std::move(cur)); cur = WordToken{}; }
+                while (i < r.text.size() && r.text[i] == ' ') ++i;
+            } else {
+                size_t sp = r.text.find(' ', i);
+                std::string chunk = (sp == std::string::npos) ? r.text.substr(i) : r.text.substr(i, sp - i);
+                cur.charLen += utf8CharCount(chunk);
+                if (!cur.parts.empty() && cur.parts.back().bold == r.bold && cur.parts.back().italic == r.italic)
+                    cur.parts.back().text += chunk;
+                else
+                    cur.parts.push_back({std::move(chunk), r.bold, r.italic});
+                i = (sp == std::string::npos) ? r.text.size() : sp;
+            }
+        }
+    }
+    if (cur.charLen > 0) words.push_back(std::move(cur));
+    if (words.empty()) return {{}};
+
+    std::vector<std::vector<StyledTextRun>> lines;
+    std::vector<StyledTextRun> curLine;
+    size_t curLen = 0;
+    for (const auto &w : words) {
+        if (!curLine.empty() && curLen + 1 + w.charLen > maxChars) {
+            lines.push_back(std::move(curLine));
+            curLine.clear();
+            curLen = 0;
+        }
+        if (!curLine.empty()) {
+            curLine.back().text += ' ';
+            curLen += 1;
+        }
+        for (const auto &p : w.parts) {
+            if (!curLine.empty() && curLine.back().bold == p.bold && curLine.back().italic == p.italic)
+                curLine.back().text += p.text;
+            else
+                curLine.push_back(p);
+        }
+        curLen += w.charLen;
+    }
+    if (!curLine.empty()) lines.push_back(std::move(curLine));
+    return lines;
+}
+
+// Converts `<foreignObject width="W" height="H">...HTML...</foreignObject>`
+// into multi-line, word-wrapped SVG `<text>` rows so both librsvg and
+// QSvgRenderer draw multi-line HTML labels (from mermaid-little or explicit
+// `htmlLabels: true` diagrams) cleanly inside their boxes.
+std::string convertForeignObjectToSvgText(double w, double h, const std::string &innerHtml,
+                                          const std::string &textColor)
+{
+    std::vector<std::vector<StyledTextRun>> logicalLines(1);
+    bool bold = false, italic = false;
+    bool pendingBlockBreak = false;
+
+    auto pushText = [&](const std::string &raw) {
+        std::string decoded = collapseWhitespace(decodeHtmlEntities(raw));
+        if (decoded.empty()) return;
+        if (pendingBlockBreak) {
+            if (decoded == " ") return;
+            if (!logicalLines.back().empty()) logicalLines.emplace_back();
+            pendingBlockBreak = false;
+        }
+        if (!logicalLines.back().empty() &&
+            logicalLines.back().back().bold == bold &&
+            logicalLines.back().back().italic == italic) {
+            logicalLines.back().back().text += decoded;
+        } else {
+            logicalLines.back().push_back({std::move(decoded), bold, italic});
+        }
+    };
+
+    size_t i = 0;
+    while (i < innerHtml.size()) {
+        size_t lt = innerHtml.find('<', i);
+        if (lt == std::string::npos) {
+            pushText(innerHtml.substr(i));
+            break;
+        }
+        if (lt > i) pushText(innerHtml.substr(i, lt - i));
+        size_t gt = innerHtml.find('>', lt + 1);
+        if (gt == std::string::npos) {
+            pushText(innerHtml.substr(lt));
+            break;
+        }
+
+        std::string tag = innerHtml.substr(lt + 1, gt - (lt + 1));
+        size_t p = 0;
+        while (p < tag.size() && isspace((unsigned char)tag[p])) ++p;
+        bool isClose = (p < tag.size() && tag[p] == '/');
+        if (isClose) ++p;
+        while (p < tag.size() && isspace((unsigned char)tag[p])) ++p;
+        size_t nameStart = p;
+        while (p < tag.size() && (isalnum((unsigned char)tag[p]) || tag[p] == '-')) ++p;
+        std::string name = tag.substr(nameStart, p - nameStart);
+        for (char &c : name) c = (char)tolower((unsigned char)c);
+
+        if (name == "br") {
+            if (pendingBlockBreak && !logicalLines.back().empty()) {
+                logicalLines.emplace_back();
+                pendingBlockBreak = false;
+            }
+            logicalLines.emplace_back();
+        } else if (name == "p" || name == "div") {
+            if (!logicalLines.back().empty()) pendingBlockBreak = true;
+        } else if (name == "b" || name == "strong") {
+            bold = !isClose;
+        } else if (name == "i" || name == "em") {
+            italic = !isClose;
+        }
+        i = gt + 1;
+    }
+
+    size_t maxChars = (w > 40.0) ? std::max<size_t>(10, (size_t)(w / 8.0)) : 0;
+    std::vector<std::vector<StyledTextRun>> rows;
+    for (const auto &line : logicalLines) {
+        auto wrapped = wrapStyledLine(line, maxChars);
+        for (auto &wr : wrapped) rows.push_back(std::move(wr));
+    }
+    while (!rows.empty() && rows.back().empty()) rows.pop_back();
+    if (rows.empty()) return {};
+
+    size_t n = rows.size();
+    double lineH = (n > 1 && h >= (double)n * 16.0) ? std::min(24.0, h / (double)n) : 18.0;
+    double firstBaseline = h / 2.0 - ((double)(n - 1) * lineH) / 2.0 + 5.0;
+
+    std::string out;
+    for (size_t idx = 0; idx < n; ++idx) {
+        if (rows[idx].empty()) continue;
+        char buf[320];
+        snprintf(buf, sizeof(buf),
+                 "<text xml:space=\"preserve\" x=\"%.2f\" y=\"%.2f\" text-anchor=\"middle\" "
+                 "font-family=\"sans-serif\" font-size=\"14px\" fill=\"%s\">",
+                 w / 2.0, firstBaseline + (double)idx * lineH, textColor.c_str());
+        out += buf;
+        for (const auto &run : rows[idx]) {
+            if (run.bold || run.italic) {
+                out += "<tspan";
+                if (run.bold) out += " font-weight=\"bold\"";
+                if (run.italic) out += " font-style=\"italic\"";
+                out += ">" + escapeXmlText(run.text) + "</tspan>";
+            } else {
+                out += escapeXmlText(run.text);
+            }
+        }
+        out += "</text>";
+    }
+    return out;
+}
+
+std::string removeQuotedAttrByName(const std::string &s, const std::string &name)
+{
+    size_t ms, me; std::string v;
+    if (!findQuotedAttr(s, name, 0, ms, me, v)) return s;
+    return s.substr(0, ms) + s.substr(me);
+}
+
+bool parseSvgLengthToPx(const std::string &val, double emBasePx, double &outPx)
+{
+    size_t b = 0;
+    while (b < val.size() && isspace((unsigned char)val[b])) ++b;
+    size_t numEnd = 0;
+    if (!isValidEmNumber(val, b, numEnd)) return false;
+    double v = safeStod(val.substr(b, numEnd - b));
+    size_t u = numEnd;
+    while (u < val.size() && isspace((unsigned char)val[u])) ++u;
+    if (val.compare(u, 2, "em") == 0) outPx = v * emBasePx;
+    else outPx = v;
+    return true;
+}
+
+bool attrsHaveTextAnchor(const std::string &attrs)
+{
+    size_t ms, me; std::string val;
+    if (findQuotedAttr(attrs, "text-anchor", 0, ms, me, val) && !val.empty()) return true;
+    if (findQuotedAttr(attrs, "style", 0, ms, me, val) && val.find("text-anchor") != std::string::npos) return true;
+    return false;
+}
+
+// True when `<text` at `svg[textPos]` sits inside a centered Mermaid `.label`
+// group (e.g. `<g class="label" style="" transform="translate(0, -61.3)">`),
+// where Mermaid v11 relies on `#mermaid-svg .node .label text { text-anchor:
+// middle; }` rather than an attribute on `<text>`.
+bool isCenteredMermaidLabelContext(const std::string &svg, size_t textPos)
+{
+    size_t windowStart = (textPos > 300) ? (textPos - 300) : 0;
+    std::string ctx = svg.substr(windowStart, textPos - windowStart);
+    size_t lbl = ctx.rfind("class=\"label");
+    if (lbl == std::string::npos) return false;
+    std::string afterLbl = ctx.substr(lbl);
+    if (afterLbl.find("translate(-") != std::string::npos) return false;
+    return true;
+}
+
+// Processes escaped inline HTML style tags (`<b>`, `</b>`, `<strong>`,
+// `</strong>`, `<i>`, `</i>`, `<em>`, `</em>`) inside a decoded inner-tspan
+// string (Mermaid's `htmlLabels: false` mode emits literal `&lt;b&gt;` etc.
+// and splits a space around them) and appends styled runs to `rowRuns`.
+void appendDecodedInnerSpanText(const std::string &rawXmlText, bool spanBold, bool spanItalic,
+                                bool &tagBold, bool &tagItalic, bool &trimLeadingSpaceAfterOpenTag,
+                                std::vector<StyledTextRun> &rowRuns)
+{
+    std::string decoded = decodeHtmlEntities(rawXmlText);
+    size_t i = 0;
+    auto emitChunk = [&](std::string chunk) {
+        if (chunk.empty()) return;
+        if (trimLeadingSpaceAfterOpenTag && chunk[0] == ' ') {
+            chunk.erase(0, 1);
+        }
+        if (chunk.empty()) return;
+        trimLeadingSpaceAfterOpenTag = false;
+        bool b = spanBold || tagBold;
+        bool it = spanItalic || tagItalic;
+        if (!rowRuns.empty() && rowRuns.back().bold == b && rowRuns.back().italic == it)
+            rowRuns.back().text += chunk;
+        else
+            rowRuns.push_back({std::move(chunk), b, it});
+    };
+
+    while (i < decoded.size()) {
+        size_t lt = decoded.find('<', i);
+        if (lt == std::string::npos) {
+            emitChunk(decoded.substr(i));
+            break;
+        }
+        size_t gt = decoded.find('>', lt + 1);
+        if (gt == std::string::npos) {
+            emitChunk(decoded.substr(i));
+            break;
+        }
+        std::string candidate = decoded.substr(lt + 1, gt - (lt + 1));
+        bool isClose = (!candidate.empty() && candidate[0] == '/');
+        std::string tagName = isClose ? candidate.substr(1) : candidate;
+        for (char &c : tagName) c = (char)tolower((unsigned char)c);
+
+        if (tagName == "b" || tagName == "strong" || tagName == "i" || tagName == "em") {
+            std::string before = decoded.substr(i, lt - i);
+            if (isClose) {
+                if (!before.empty() && before.back() == ' ') before.pop_back();
+                emitChunk(std::move(before));
+                if (!before.empty()) {
+                    // handled above
+                } else if (!rowRuns.empty() && !rowRuns.back().text.empty() && rowRuns.back().text.back() == ' ') {
+                    rowRuns.back().text.pop_back();
+                    if (rowRuns.back().text.empty()) rowRuns.pop_back();
+                }
+                if (tagName == "b" || tagName == "strong") tagBold = false;
+                else tagItalic = false;
+            } else {
+                emitChunk(std::move(before));
+                if (tagName == "b" || tagName == "strong") tagBold = true;
+                else tagItalic = true;
+                trimLeadingSpaceAfterOpenTag = true;
+            }
+            i = gt + 1;
+        } else {
+            emitChunk(decoded.substr(i, gt + 1 - i));
+            i = gt + 1;
+        }
+    }
+}
+
+// Unpacks Mermaid v10/v11 `<text><tspan class="text-outer-tspan row" ...>`
+// blocks into one standalone `<text xml:space="preserve" x="..." y="...">`
+// element per row, and ensures `xml:space="preserve"` on every other `<text>`
+// element so neither librsvg nor QSvgRenderer collapses spaces between
+// adjacent `<tspan>` words (`<tspan>Model</tspan><tspan> fund</tspan>`).
+std::string normalizeMermaidTextElements(const std::string &svg)
+{
+    std::string out;
+    out.reserve(svg.size() + 256);
+    size_t pos = 0;
+
+    while (pos < svg.size()) {
+        size_t textPos = svg.find("<text", pos);
+        if (textPos == std::string::npos) {
+            out.append(svg, pos, std::string::npos);
+            break;
+        }
+        size_t afterName = textPos + 5;
+        if (afterName < svg.size() &&
+            (isalnum((unsigned char)svg[afterName]) || svg[afterName] == '_' || svg[afterName] == '-')) {
+            out.append(svg, pos, afterName - pos);
+            pos = afterName;
+            continue;
+        }
+
+        out.append(svg, pos, textPos - pos);
+        size_t openEnd = svg.find('>', afterName);
+        if (openEnd == std::string::npos) {
+            out.append(svg, textPos, std::string::npos);
+            break;
+        }
+
+        bool selfClosingText = (openEnd > afterName && svg[openEnd - 1] == '/');
+        if (selfClosingText) {
+            out.append(svg, textPos, openEnd + 1 - textPos);
+            pos = openEnd + 1;
+            continue;
+        }
+
+        size_t closePos = svg.find("</text>", openEnd + 1);
+        if (closePos == std::string::npos) {
+            out.append(svg, textPos, std::string::npos);
+            break;
+        }
+
+        std::string textAttrs = svg.substr(afterName, openEnd - afterName);
+        std::string textBody = svg.substr(openEnd + 1, closePos - (openEnd + 1));
+
+        size_t spMs, spMe; std::string spVal;
+        if (!findQuotedAttr(textAttrs, "xml:space", 0, spMs, spMe, spVal)) {
+            textAttrs = " xml:space=\"preserve\"" + textAttrs;
+        }
+
+        if (textBody.find("text-outer-tspan") == std::string::npos) {
+            out += "<text" + textAttrs + ">" + textBody + "</text>";
+            pos = closePos + 7;
+            continue;
+        }
+
+        double currentY = 0.0;
+        {
+            size_t yMs, yMe; std::string yStr;
+            if (findQuotedAttr(textAttrs, "y", 0, yMs, yMe, yStr))
+                parseSvgLengthToPx(yStr, 16.0, currentY);
+        }
+
+        std::string baseAttrs = removeQuotedAttrByName(removeQuotedAttrByName(textAttrs, "y"), "x");
+        baseAttrs = collapseWhitespace(baseAttrs);
+        if (!baseAttrs.empty() && baseAttrs.back() == ' ') baseAttrs.pop_back();
+        if (!baseAttrs.empty() && baseAttrs.front() != ' ') baseAttrs = " " + baseAttrs;
+        if (!attrsHaveTextAnchor(baseAttrs) && isCenteredMermaidLabelContext(svg, textPos)) {
+            baseAttrs += " text-anchor=\"middle\"";
+        }
+
+        bool tagBold = false, tagItalic = false;
+        std::string rebuilt;
+        size_t scan = 0;
+        while (scan < textBody.size()) {
+            size_t outerStart = textBody.find("<tspan", scan);
+            if (outerStart == std::string::npos) break;
+            size_t outerAttrsStart = outerStart + 6;
+            if (outerAttrsStart < textBody.size() &&
+                (isalnum((unsigned char)textBody[outerAttrsStart]) || textBody[outerAttrsStart] == '_')) {
+                scan = outerAttrsStart;
+                continue;
+            }
+            size_t outerOpenEnd = textBody.find('>', outerAttrsStart);
+            if (outerOpenEnd == std::string::npos) break;
+
+            bool outerSelfClose = (outerOpenEnd > outerAttrsStart && textBody[outerOpenEnd - 1] == '/');
+            std::string outerAttrs = textBody.substr(
+                outerAttrsStart, (outerSelfClose ? outerOpenEnd - 1 : outerOpenEnd) - outerAttrsStart);
+
+            std::string rowX = "0";
+            {
+                size_t xMs, xMe; std::string xVal;
+                if (findQuotedAttr(outerAttrs, "x", 0, xMs, xMe, xVal) && !xVal.empty())
+                    rowX = xVal;
+            }
+            double yPx = 0.0, dyPx = 0.0;
+            bool hasY = false;
+            {
+                size_t aMs, aMe; std::string aVal;
+                if (findQuotedAttr(outerAttrs, "y", 0, aMs, aMe, aVal) && parseSvgLengthToPx(aVal, 16.0, yPx))
+                    hasY = true;
+                if (findQuotedAttr(outerAttrs, "dy", 0, aMs, aMe, aVal))
+                    parseSvgLengthToPx(aVal, 16.0, dyPx);
+            }
+            if (hasY) currentY = yPx + dyPx;
+            else currentY += dyPx;
+
+            if (outerSelfClose) {
+                scan = outerOpenEnd + 1;
+                continue;
+            }
+
+            // Find matching `</tspan>` for this outer `<tspan>`, counting nested inner `<tspan>`s.
+            int depth = 1;
+            size_t p = outerOpenEnd + 1;
+            size_t outerBodyEnd = std::string::npos;
+            while (p < textBody.size() && depth > 0) {
+                size_t nextOpen = textBody.find("<tspan", p);
+                size_t nextClose = textBody.find("</tspan>", p);
+                if (nextClose == std::string::npos) break;
+                if (nextOpen != std::string::npos && nextOpen < nextClose) {
+                    size_t gt = textBody.find('>', nextOpen + 6);
+                    if (gt == std::string::npos) break;
+                    if (textBody[gt - 1] != '/') ++depth;
+                    p = gt + 1;
+                } else {
+                    --depth;
+                    if (depth == 0) outerBodyEnd = nextClose;
+                    p = nextClose + 8;
+                }
+            }
+            if (outerBodyEnd == std::string::npos) break;
+
+            std::string rowInner = textBody.substr(outerOpenEnd + 1, outerBodyEnd - (outerOpenEnd + 1));
+            std::vector<StyledTextRun> rowRuns;
+            bool trimLeadingAfterTag = false;
+
+            size_t ri = 0;
+            while (ri < rowInner.size()) {
+                size_t inPos = rowInner.find("<tspan", ri);
+                if (inPos == std::string::npos) {
+                    appendDecodedInnerSpanText(rowInner.substr(ri), false, false,
+                                               tagBold, tagItalic, trimLeadingAfterTag, rowRuns);
+                    break;
+                }
+                if (inPos > ri) {
+                    appendDecodedInnerSpanText(rowInner.substr(ri, inPos - ri), false, false,
+                                               tagBold, tagItalic, trimLeadingAfterTag, rowRuns);
+                }
+                size_t inGt = rowInner.find('>', inPos + 6);
+                if (inGt == std::string::npos) break;
+                if (rowInner[inGt - 1] == '/') { ri = inGt + 1; continue; }
+
+                std::string inAttrs = rowInner.substr(inPos + 6, inGt - (inPos + 6));
+                size_t inClose = rowInner.find("</tspan>", inGt + 1);
+                if (inClose == std::string::npos) break;
+
+                bool spBold = false, spItalic = false;
+                size_t fMs, fMe; std::string fVal;
+                if (findQuotedAttr(inAttrs, "font-weight", 0, fMs, fMe, fVal) &&
+                    (fVal == "bold" || fVal == "600" || fVal == "700" || fVal == "800" || fVal == "900"))
+                    spBold = true;
+                if (findQuotedAttr(inAttrs, "font-style", 0, fMs, fMe, fVal) &&
+                    (fVal == "italic" || fVal == "oblique"))
+                    spItalic = true;
+                if (findQuotedAttr(inAttrs, "style", 0, fMs, fMe, fVal)) {
+                    if (fVal.find("font-weight: bold") != std::string::npos ||
+                        fVal.find("font-weight:bold") != std::string::npos) spBold = true;
+                    if (fVal.find("font-style: italic") != std::string::npos ||
+                        fVal.find("font-style:italic") != std::string::npos) spItalic = true;
+                }
+
+                appendDecodedInnerSpanText(rowInner.substr(inGt + 1, inClose - (inGt + 1)),
+                                           spBold, spItalic, tagBold, tagItalic,
+                                           trimLeadingAfterTag, rowRuns);
+                ri = inClose + 8;
+            }
+
+            if (!rowRuns.empty()) {
+                char coords[96];
+                snprintf(coords, sizeof(coords), " x=\"%s\" y=\"%.2f\"", rowX.c_str(), currentY);
+                rebuilt += "<text" + baseAttrs + coords + ">";
+                for (const auto &run : rowRuns) {
+                    if (run.bold || run.italic) {
+                        rebuilt += "<tspan";
+                        if (run.bold) rebuilt += " font-weight=\"bold\"";
+                        if (run.italic) rebuilt += " font-style=\"italic\"";
+                        rebuilt += ">" + escapeXmlText(run.text) + "</tspan>";
+                    } else {
+                        rebuilt += escapeXmlText(run.text);
+                    }
+                }
+                rebuilt += "</text>";
+            }
+            scan = p;
+        }
+
+        out += rebuilt;
+        pos = closePos + 7;
+    }
+
+    return out;
 }
 
 std::string fixMermaidSvgText(const std::string &svgIn, bool darkMode)
 {
     std::string svg = svgIn;
 
-    // <foreignObject> HTML-label workaround -> plain <text> librsvg can render.
+    // 1. <foreignObject> HTML-label workaround -> multi-line wrapped <text> rows.
     std::string textColor = darkMode ? "#c9d1d9" : "#333333";
     {
         std::string out;
@@ -605,16 +1249,7 @@ std::string fixMermaidSvgText(const std::string &svgIn, bool darkMode)
         size_t ms, me; std::string wStr, hStr, inner;
         while (findForeignObject(svg, searchFrom, ms, me, wStr, hStr, inner)) {
             out.append(svg, lastEnd, ms - lastEnd);
-            double w = safeStod(wStr);
-            double h = safeStod(hStr);
-            char buf[256];
-            snprintf(buf, sizeof(buf),
-                     "<text x=\"%g\" y=\"%g\" dominant-baseline=\"middle\" text-anchor=\"middle\" "
-                     "font-family=\"sans-serif\" font-size=\"14px\" fill=\"%s\">",
-                     w / 2.0, h / 2.0 + 2.0, textColor.c_str());
-            out += buf;
-            out += inner;
-            out += "</text>";
+            out += convertForeignObjectToSvgText(safeStod(wStr), safeStod(hStr), inner, textColor);
             lastEnd = me;
             searchFrom = me;
         }
@@ -622,7 +1257,12 @@ std::string fixMermaidSvgText(const std::string &svgIn, bool darkMode)
         svg = out;
     }
 
-    // Combine <tspan y="..em" dy="..em"> into an absolute pixel y on <text>.
+    // 2. Unpack Mermaid v10/v11 multi-row `text-outer-tspan` blocks into
+    //    standalone `<text xml:space="preserve">` rows and preserve word spaces
+    //    on all other `<text>` elements.
+    svg = normalizeMermaidTextElements(svg);
+
+    // 3. Combine single-level <tspan y="..em" dy="..em"> into an absolute pixel y on <text>.
     {
         std::string out;
         size_t lastEnd = 0, searchFrom = 0;

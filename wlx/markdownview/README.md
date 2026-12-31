@@ -35,7 +35,7 @@ The editions are **alternatives, not co-installable**: the `.wlx` files are deli
 ## Features & Capabilities (all editions)
 
 * **High-Fidelity Markdown Rendering**: Full support for CommonMark and GitHub-Flavored Markdown (tables, task lists, strikethrough, blockquotes, code blocks) powered by `md4c`.
-* **LaTeX Math Equations**: Renders inline (`$E=mc^2$`) and block (`$$\int_0^\infty f(x) dx$$`) mathematical equations locally using **MicroTeX**, with a choice of **8 embedded OpenType math fonts** (see [Math Font Selection](#math-font-selection) below) — no system font installation required, and no network access.
+* **LaTeX Math Equations**: Renders inline (`$E=mc^2$`), block (`$$\int_0^\infty f(x) dx$$`), and fenced (`` ```latex `` / `` ```math ``) mathematical equations locally using **MicroTeX**, with a choice of **8 embedded OpenType math fonts** (see [Math Font Selection](#math-font-selection) below) — no system font installation required, and no network access.
 * **Figure Rendering (` ```vegalite ` blocks)**: Renders a literal **Vega-Lite v5** spec into a crisp embedded image — no Python involved. The vlcharts edition renders it locally with a vendored `vl-convert`; the light edition posts it to `kroki_url`. See [Figure Rendering](#figure-rendering) below.
 * **Mermaid & PlantUML Diagrams** — *requires network access*: Renders Mermaid and PlantUML diagrams into crisp high-DPI images, with a consistent accent color and automatic dark/light mode adaptation. **These are never rendered locally in either edition** — the diagram source is sent to `mermaid_url` / `plantuml_url`, which default to public services. See [Diagram Rendering and Privacy](#diagram-rendering-and-privacy).
 * **Live Auto-Reload**: Watches opened files for changes and automatically re-renders the document when saved in an external editor.
@@ -125,7 +125,7 @@ Markdown and LaTeX math are always rendered locally, in-process. Diagram blocks 
 | ` ```mermaid ` | `mermaid.ink` | `mermaid.ink` | **local** | `mermaid_url` |
 | ` ```plantuml ` / ` ```puml ` | `plantuml.com` — **HTTP, not encrypted** | same | **local** | `plantuml_url` |
 | ` ```vegalite ` | [Kroki](https://kroki.io) | **local** | **local** | `kroki_url` |
-| `$…$` / `$$…$$` math | local | local | local | — |
+| `$…$` / `$$…$$` / `` ```latex `` / `` ```math `` | local | local | local | — |
 
 **The offline edition sends nothing at all** — the endpoint settings are still read, but never used, because an edition that ships a local renderer never falls back to the network. Verified at syscall level: with every endpoint pointed at an unresolvable host, all eight test diagrams still render and the plugin spawns no `curl` and opens no socket. The rest of this section applies to the other two.
 

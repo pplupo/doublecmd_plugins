@@ -425,8 +425,16 @@ std::string renderVegaLiteImgTag(const std::string &code, bool darkMode) {
     return tag;
 }
 
-std::string renderDiagramImgTag(const std::string &lang, const std::string &code, bool darkMode, const std::string &customCssPath) {
+// Forward-declared so fenced ```latex / ```math blocks handled inside
+// replaceDiagramBlocks() below can share the exact MicroTeX + font-resolution
+// pipeline as $...$ / $$...$$ spans.
+std::string renderFencedMathTag(const std::string &rawCode, uint32_t fgColorArgb, const std::string &mathFontClmPath);
+
+std::string renderDiagramImgTag(const std::string &lang, const std::string &code, bool darkMode,
+                                const std::string &customCssPath, uint32_t fgColorArgb,
+                                const std::string &mathFontClmPath) {
     if (lang == "vegalite") return renderVegaLiteImgTag(code, darkMode);
+    if (lang == "latex" || lang == "math") return renderFencedMathTag(code, fgColorArgb, mathFontClmPath);
     std::string svg;
     if (lang == "mermaid") {
         if (!g_mermaidEnabled) return {}; // caller's empty-result contract leaves the fenced block as plain text
@@ -493,7 +501,8 @@ bool findNextCodeBlock(const std::string &html, size_t from, CodeBlockMatch &out
         // Must be immediately followed by `>` (matches the original
         // regex's literal `">` right after the captured language group).
         if (langEnd + 1 >= html.size() || html[langEnd + 1] != '>') { from = langEnd + 1; continue; }
-        if (lang != "mermaid" && lang != "plantuml" && lang != "puml" && lang != "vegalite") { from = langEnd + 1; continue; }
+        if (lang != "mermaid" && lang != "plantuml" && lang != "puml" &&
+            lang != "vegalite" && lang != "latex" && lang != "math") { from = langEnd + 1; continue; }
 
         size_t codeStart = langEnd + 2;
         static const std::string closeTag = "</code></pre>";
@@ -511,14 +520,15 @@ bool findNextCodeBlock(const std::string &html, size_t from, CodeBlockMatch &out
     }
 }
 
-std::string replaceDiagramBlocks(const std::string &htmlIn, bool darkMode, const std::string &customCssPath) {
+std::string replaceDiagramBlocks(const std::string &htmlIn, bool darkMode, const std::string &customCssPath,
+                                 uint32_t fgColorArgb, const std::string &mathFontClmPath) {
     std::string out;
     size_t lastEnd = 0;
     size_t searchFrom = 0;
     CodeBlockMatch m;
     while (findNextCodeBlock(htmlIn, searchFrom, m)) {
         std::string code = htmlUnescape(m.code);
-        std::string rendered = renderDiagramImgTag(m.lang, code, darkMode, customCssPath);
+        std::string rendered = renderDiagramImgTag(m.lang, code, darkMode, customCssPath, fgColorArgb, mathFontClmPath);
         out.append(htmlIn, lastEnd, m.start - lastEnd);
         out += rendered.empty() ? htmlIn.substr(m.start, m.end - m.start) : rendered; // fall back to the plain code block on failure
         lastEnd = m.end;
@@ -539,7 +549,7 @@ std::string renderMathTag(const std::string &tex, bool isDisplay, uint32_t fgCol
     std::vector<uint8_t> png;
     if (g_latexEnabled) {
         std::string resolvedFontName = resolveMathFontCanonicalName(mathFontClmPath);
-        png = renderLatexToPng(tex, fgColorArgb, resolvedFontName, w, h);
+        png = renderLatexToPng(tex, isDisplay, fgColorArgb, resolvedFontName, w, h);
     }
     if (png.empty()) {
         // Fallback: plain text, same shape as the original md4qt-based code's
@@ -567,6 +577,47 @@ std::string renderMathTag(const std::string &tex, bool isDisplay, uint32_t fgCol
     // tall multi-line display equation is exactly the LaTeX case this
     // bites hardest.
     return isDisplay ? ("<p align=\"center\" style=\"line-height:1;\">" + imgTag + "</p>") : ("<span class=\"math inline\">" + imgTag + "</span>");
+}
+
+// Renders a fenced ```latex or ```math code block as a centered display
+// equation via MicroTeX. Returns empty (preserving the original `<pre><code>`
+// block via replaceDiagramBlocks()'s fallback contract) whenever LaTeX math
+// rendering is toggled off, the block looks like a full LaTeX document
+// (`\documentclass`, `\begin{document}`, `\usepackage`) rather than a math
+// expression, or MicroTeX rejects the expression.
+std::string renderFencedMathTag(const std::string &rawCode, uint32_t fgColorArgb, const std::string &mathFontClmPath) {
+    if (!g_latexEnabled) return {};
+
+    size_t b = rawCode.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return {};
+    size_t e = rawCode.find_last_not_of(" \t\r\n");
+    std::string tex = rawCode.substr(b, e - b + 1);
+
+    if (tex.find("\\documentclass") != std::string::npos ||
+        tex.find("\\begin{document}") != std::string::npos ||
+        tex.find("\\usepackage") != std::string::npos) {
+        return {};
+    }
+
+    // Strip redundant outer `$$...$$` or `\[...\]` delimiters if the author
+    // included them inside the fenced math block.
+    if (tex.size() >= 4 && tex.compare(0, 2, "$$") == 0 && tex.compare(tex.size() - 2, 2, "$$") == 0 &&
+        tex.find("$$", 2) == tex.size() - 2) {
+        tex = tex.substr(2, tex.size() - 4);
+    } else if (tex.size() >= 4 && tex.compare(0, 2, "\\[") == 0 && tex.compare(tex.size() - 2, 2, "\\]") == 0) {
+        tex = tex.substr(2, tex.size() - 4);
+    }
+
+    int w = 0, h = 0;
+    std::string resolvedFontName = resolveMathFontCanonicalName(mathFontClmPath);
+    std::vector<uint8_t> png = renderLatexToPng(tex, true, fgColorArgb, resolvedFontName, w, h);
+    if (png.empty()) return {};
+
+    std::string b64 = base64Encode(png);
+    std::string imgTag = "<img src=\"data:image/png;base64," + b64 + "\"";
+    if (w > 0 && h > 0) imgTag += " width=\"" + std::to_string(w) + "\" height=\"" + std::to_string(h) + "\"";
+    imgTag += " />";
+    return "<p align=\"center\" style=\"line-height:1;\">" + imgTag + "</p>\n";
 }
 
 // Hand-written scanner replacing what used to be
@@ -1623,7 +1674,7 @@ std::string renderMarkdown(const std::string &markdown, bool darkMode, const std
 
     std::string html = parseMarkdownToHtml(markdown);
     html = processFootnotes(html);
-    html = replaceDiagramBlocks(html, darkMode, customCssPath);
+    html = replaceDiagramBlocks(html, darkMode, customCssPath, theme.bodyFgArgb, mathFontClmPath);
     html = replaceMathTags(html, theme.bodyFgArgb, mathFontClmPath);
     std::string result = postProcessHtml(html, darkMode, theme);
     return result;
